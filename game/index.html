@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LASTLIGHT COVE — 余烬湾</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0e1626; }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #floaters { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  .floater { position: absolute; font: 700 20px/1 "Georgia", serif; color: #ffd24a; text-shadow: 0 2px 0 #201404, 0 0 12px rgba(255,180,60,.8); transform: translate(-50%,-50%); white-space: nowrap; }
+  /* HUD: dark wood + brass, same language as the shelter and beacon */
+  #hud { position: fixed; inset: 0; pointer-events: none; font-family: Georgia, "Songti SC", serif; color: #f2e6c8; }
+  .panel { background: linear-gradient(160deg, rgba(38,26,14,.92), rgba(22,16,9,.92)); border: 2px solid #c9973f; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,.5), inset 0 0 0 1px rgba(0,0,0,.6); padding: 8px 12px; }
+  .hud-tl { position: absolute; top: 12px; left: 12px; min-width: 240px; }
+  .hud-tc { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); text-align: center; min-width: 340px; }
+  .hud-tr { position: absolute; top: 12px; right: 12px; text-align: right; }
+  .hud-bc { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .bar-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  .bar-label { width: 36px; font-size: 14px; }
+  .bar { flex: 1; height: 14px; background: #1a1208; border: 1px solid #8a6f3e; border-radius: 7px; overflow: hidden; min-width: 120px; }
+  .fill { height: 100%; transition: width .2s; }
+  .fill.hp { background: linear-gradient(90deg, #a02020, #e04030); }
+  .fill.hunger { background: linear-gradient(90deg, #b06010, #ff9a3c); }
+  .fill.pulse { animation: pulse .7s infinite alternate; }
+  @keyframes pulse { from { filter: brightness(1); } to { filter: brightness(1.7); } }
+  .num { font-size: 16px; font-weight: 700; min-width: 30px; text-align: right; }
+  .num.big { font-size: 20px; color: #ffd24a; }
+  .small { font-size: 13px; opacity: .85; }
+  .compass { display: flex; align-items: center; gap: 10px; justify-content: center; position: relative; height: 22px; }
+  .compass .orb { position: absolute; top: -4px; width: 16px; height: 16px; border-radius: 50%; background: #ffcf5e; box-shadow: 0 0 12px #ffcf5e; transition: left .3s; }
+  #dayLabel { font-size: 16px; font-weight: 700; }
+  .wx { font-size: 13px; border: 1px solid #c9973f; border-radius: 6px; padding: 1px 6px; }
+  .objective { font-size: 15px; color: #ffd24a; margin-top: 4px; }
+  .beacon-row { font-size: 14px; }
+  .fuel { font-size: 15px; margin-top: 4px; color: #ffd24a; }
+  .fuel.warn { color: #ff5a4a; animation: pulse .6s infinite alternate; }
+  .inv { display: flex; gap: 6px; padding: 6px 8px; }
+  .slot { width: 56px; text-align: center; background: #1a1208; border: 1px solid #8a6f3e; border-radius: 6px; padding: 4px 0 2px; }
+  .slot-ico { display: block; font-size: 13px; color: #e8d8a8; }
+  .slot-n { display: block; font-size: 16px; font-weight: 700; color: #ffd24a; }
+  .slot.bump { animation: bump .3s; }
+  @keyframes bump { 50% { transform: translateY(-4px) scale(1.15); } }
+  .build-menu { display: flex; flex-direction: column; gap: 4px; min-width: 300px; }
+  .build-item { font-size: 14px; padding: 3px 6px; border-radius: 5px; }
+  .build-item.sel { background: rgba(201,151,63,.35); outline: 1px solid #c9973f; }
+  .build-item.lack { opacity: .55; }
+  .bkey { display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; background: #c9973f; color: #201404; border-radius: 4px; font-weight: 700; margin-right: 4px; }
+  .bcost { float: right; color: #ffd24a; }
+  .build-hint { font-size: 12px; opacity: .7; text-align: center; }
+  .toast { font-size: 16px; color: #ffd24a; text-shadow: 0 2px 4px #000; transition: opacity .3s; }
+  .hidden { display: none !important; }
+  .overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(6,10,30,.72); }
+  #overlayTitle { font-size: 52px; font-weight: 700; color: #ffd24a; text-shadow: 0 0 30px rgba(255,180,60,.6); }
+  #overlaySub { font-size: 20px; margin-top: 12px; }
+  .overlay-hint { font-size: 14px; opacity: .7; margin-top: 24px; }
+  #menu { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: linear-gradient(180deg, rgba(10,16,32,.55), rgba(10,16,32,.85)); color: #f2e6c8; font-family: Georgia, "Songti SC", serif; text-align: center; }
+  #menu h1 { font-size: 64px; margin: 0; color: #ffd24a; text-shadow: 0 0 40px rgba(255,180,60,.7); letter-spacing: 4px; }
+  #menu h2 { font-size: 20px; font-weight: 400; margin: 10px 0 26px; max-width: 640px; line-height: 1.6; }
+  #menu .keys { font-size: 15px; line-height: 2; background: rgba(38,26,14,.85); border: 2px solid #c9973f; border-radius: 10px; padding: 14px 26px; }
+  #menu button { margin-top: 26px; font: 700 20px Georgia, serif; color: #201404; background: #ffd24a; border: none; border-radius: 10px; padding: 12px 42px; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="LASTLIGHT COVE: gather by day, keep the fire lit, survive three nights"></canvas>
+<div id="floaters"></div>
+<p id="status" role="status" aria-live="polite"></p>
+<div id="menu">
+  <h1>LASTLIGHT COVE</h1>
+  <h2>暴风雨后，你搁浅在孤岛余烬湾。白天搜集一切能烧、能吃、能搭的东西，黄昏前让营火和灯塔亮起来——岛上的虚空潮生物怕光，夜里，光就是你的命。</h2>
+  <div class="keys">WASD 移动 · 鼠标转镜头 · 左键/空格 挥工具采集与攻击<br>E 交互（添柴 / 进食 / 点火）· B 建造菜单 · Shift 疾跑 · Esc 暂停 · M 静音<br>木头既是建材又是燃料——每一天，都要重新选一次。</div>
+  <button id="startBtn">点燃第一夜</button>
+</div>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js" } }
+</script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
