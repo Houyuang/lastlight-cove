@@ -1,259 +1,281 @@
-// Vegetation: pine / reed / grass / bush builders + PCG scatter (generate -> filter ->
-// transform). Pines are InstancedMesh; reeds and grass are merged geometry per patch.
+// Vegetation — pine forest, meadow grass, camp grass ring.
+//
+// The pine is built the way a pine is actually put together (construction
+// card 3): a segmented, slightly wandering trunk; whorls of two-segment
+// branches that rise then droop; leaf pads sitting on the outer two-thirds of
+// each branch, never at its root; dead stubs below the lowest whorl. The
+// silhouette must show >= 4 gaps between whorls — a smooth cone outline is
+// the failure this builder exists to replace. One template geometry is built
+// once and instanced across the forest; per-face tint and per-tree colour
+// jitter keep the instances from reading as clones.
 import * as THREE from '../vendor/three.module.min.js';
 import { PALETTE } from './palette.js';
 import { createRandom } from './random.js';
 import { heightAt } from './terrain.js';
-import { barkTexture } from './textures.js';
 
-// ---- 松树工厂（质感升级 2026-12-01）：树干独立挂树皮纹理；树冠四层错位叶簇 ----
-// 抖动按角度连续函数（非逐顶点随机），锥面接缝不裂；几何用独立种子，不扰动场景 rng 流（森林布局不变）。
-function jitterCone(geo, seed, amt = 0.10) {
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const r0 = Math.hypot(x, z);
-    if (r0 < 0.01) continue;
-    const a = Math.atan2(z, x);
-    const k = 1 + amt * Math.sin(a * 3 + seed) + amt * 0.6 * Math.sin(a * 7 + y * 2.3 + seed * 1.7);
-    pos.setX(i, x * k); pos.setZ(i, z * k);
-    pos.setY(i, y + 0.05 * Math.sin(a * 5 + seed * 2.1));
-  }
-  return geo;
-}
-function canopyGeometry() {
-  const jrng = createRandom(77031);
-  const parts = [];
-  // [半径, 高, 层心高, x 错位, z 错位]：四层交错，剪影不再是一根光锥
-  const tiers = [
-    [1.55, 2.0, 1.45, 0, 0],
-    [1.22, 1.8, 2.75, 0.16, -0.10],
-    [0.88, 1.6, 3.95, -0.13, 0.12],
-    [0.50, 1.2, 5.00, 0.06, -0.05],
-  ];
-  const base = new THREE.Color(PALETTE.pine), dark = new THREE.Color(PALETTE.pineDark);
-  tiers.forEach(([r, h, y, ox, oz], ti) => {
-    const c = new THREE.ConeGeometry(r, h, 8);
-    jitterCone(c, 1.3 + ti * 1.7);
-    // 层内渐变：层底压暗、层尖提亮 + 逐层色相微差——体积层次靠颜色与错位，不靠平涂
-    const tb = (ti % 2 ? dark.clone() : base.clone());
-    tb.offsetHSL((jrng() - 0.5) * 0.03, 0, (jrng() - 0.5) * 0.03);
-    const tip = tb.clone(); tip.offsetHSL(0.012, 0.05, 0.10);
-    const n = c.attributes.position.count;
-    const arr = new Float32Array(n * 3);
-    const posA = c.attributes.position;
-    const tmp = new THREE.Color();
-    for (let i = 0; i < n; i++) {
-      const t = THREE.MathUtils.clamp((posA.getY(i) + h / 2) / h, 0, 1);
-      tmp.copy(tb).lerp(tip, t * 0.6).multiplyScalar(0.78 + 0.30 * t);
-      arr[i * 3] = tmp.r; arr[i * 3 + 1] = tmp.g; arr[i * 3 + 2] = tmp.b;
-    }
-    c.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-    c.translate(ox, y, oz);
-    parts.push(c);
-  });
-  const merged = mergeGeos(parts);
-  // 逐面 tint + 树冠整体下暗（调研 #5）：每三角面取面心色 ±10% 抖动（独立种子），
-  // 再按面心高度全冠压暗（冠底 0.85 → 冠顶 1.0），与层内渐变叠加出体积
-  const frng = createRandom(99173);
-  const cp = merged.attributes.position, cc = merged.attributes.color;
-  for (let f = 0; f < cp.count; f += 3) {
-    let r = 0, g = 0, b = 0;
-    for (let k = 0; k < 3; k++) { r += cc.getX(f + k); g += cc.getY(f + k); b += cc.getZ(f + k); }
-    r /= 3; g /= 3; b /= 3;
-    const yc = (cp.getY(f) + cp.getY(f + 1) + cp.getY(f + 2)) / 3;
-    const hd = 0.85 + 0.15 * THREE.MathUtils.clamp((yc - 0.45) / 5.15, 0, 1);
-    const j = 0.9 + frng() * 0.2;
-    for (let k = 0; k < 3; k++) cc.setXYZ(f + k, r * hd * j, g * hd * j, b * hd * j);
-  }
-  cc.needsUpdate = true;
-  return merged;
-}
-function trunkGeometry() {
-  const t = new THREE.CylinderGeometry(0.13, 0.24, 1.8, 7);
-  jitterCone(t, 0.7, 0.05);
-  t.translate(0, 0.9, 0);
-  return t;
-}
-function colour(geo, hex) {
+// Paint every vertex of a geometry one palette colour (shared helper —
+// rockworks paints its lathe columns with this).
+export function colour(geo, hex, jitter = 0, rng = null) {
   const c = new THREE.Color(hex);
   const n = geo.attributes.position.count;
   const arr = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
+  const rand = rng ?? Math.random;
+  for (let i = 0; i < n; i++) {
+    const j = jitter ? 1 + (rand() - 0.5) * 2 * jitter : 1;
+    arr[i * 3] = c.r * j; arr[i * 3 + 1] = c.g * j; arr[i * 3 + 2] = c.b * j;
+  }
   geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
   return geo;
 }
-function mergeGeos(geos) {
-  // minimal merge: assumes non-indexed or indexed consistent; convert to non-indexed
+
+// A tapered tube between two points, as a mergeable part.
+function tubePart(a, b, r1, r2, radial = 6) {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const len = dir.length();
+  const geo = new THREE.CylinderGeometry(r2, r1, len, radial, 1);
+  geo.translate(0, len / 2, 0);
+  const quat = new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0), dir.normalize());
+  const matrix = new THREE.Matrix4().compose(a, quat, new THREE.Vector3(1, 1, 1));
+  return { geo, matrix };
+}
+// Merge parts ({geo, matrix?, color?}) into one non-indexed geometry with
+// position / normal / uv / color attributes.
+function mergeParts(parts) {
   let total = 0;
-  const list = geos.map((g) => g.toNonIndexed());
-  for (const g of list) total += g.attributes.position.count;
-  const pos = new Float32Array(total * 3), col = new Float32Array(total * 3), nor = new Float32Array(total * 3);
+  const ready = parts.map((p) => {
+    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo;
+    if (p.matrix) g.applyMatrix4(p.matrix);
+    total += g.attributes.position.count;
+    return { g, color: new THREE.Color(p.color ?? 0xffffff) };
+  });
+  const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3);
+  const uv = new Float32Array(total * 2), col = new Float32Array(total * 3);
   let o = 0;
-  for (const g of list) {
-    const n = g.attributes.position.count;
-    pos.set(g.attributes.position.array, o * 3);
-    col.set(g.attributes.color.array, o * 3);
-    g.computeVertexNormals();
-    nor.set(g.attributes.normal.array, o * 3);
-    o += n;
+  for (const { g, color } of ready) {
+    const pa = g.attributes.position, na = g.attributes.normal, ua = g.attributes.uv;
+    pos.set(pa.array, o * 3); nor.set(na.array, o * 3);
+    if (ua) uv.set(ua.array, o * 2);
+    for (let i = 0; i < pa.count; i++) {
+      col[(o + i) * 3] = color.r; col[(o + i) * 3 + 1] = color.g; col[(o + i) * 3 + 2] = color.b;
+    }
+    o += pa.count;
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
   out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return out;
 }
-export function scatterPines(scene, rng, count = 75) {
-  const canopy = new THREE.InstancedMesh(
-    canopyGeometry(),
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true }),
-    count);
-  const trunks = new THREE.InstancedMesh(
-    trunkGeometry(),
-    new THREE.MeshStandardMaterial({ map: barkTexture(), roughness: 0.95 }),
-    count);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
-  const up = new THREE.Vector3(0, 1, 0);
-  let placed = 0, guard = 0;
-  while (placed < count && guard++ < count * 20) {
-    const a = rng() * Math.PI * 2, r = 12 + rng() * 40;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    // forest band: north-west quadrant + around the cape; keep camp and beach clear
-    if (x > -6 && z > -6 && Math.hypot(x + 2, z - 2) < 16) continue;
-    if (Math.hypot(x + 24, z + 12) < 9) continue; // 采集定妆点留空
-    if (Math.hypot(x + 14, z + 3.5) < 8) continue; // 封面主角位留空
-    if (Math.hypot(x - 34, z + 38) < 9) continue;
-    const h = heightAt(x, z);
-    if (h < 1.0) continue;
-    const sc = 0.8 + rng() * 0.9;
-    p.set(x, h - 0.1, z);
-    q.setFromAxisAngle(up, rng() * Math.PI * 2);
-    s.set(sc, sc * (0.9 + rng() * 0.4), sc);
-    m.compose(p, q, s);
-    canopy.setMatrixAt(placed, m);
-    trunks.setMatrixAt(placed, m);
-    placed++;
-  }
-  canopy.count = placed; trunks.count = placed;
-  // 逐棵色相/明度微差（独立种子，不扰动场景 rng 流）
-  const crng = createRandom(4157);
-  const col = new THREE.Color();
-  for (let i = 0; i < placed; i++) {
-    // 近白乘子（0.85–1.08）：只做逐棵冷暖/明暗微差，不整体压暗
-    col.setRGB(0.90 + crng() * 0.16, 0.94 + crng() * 0.13, 0.84 + crng() * 0.18);
-    canopy.setColorAt(i, col);
-  }
-  if (canopy.instanceColor) canopy.instanceColor.needsUpdate = true;
-  canopy.castShadow = true; canopy.receiveShadow = true;
-  trunks.castShadow = true;
-  scene.add(canopy); scene.add(trunks);
-  return canopy;
-}
-export function scatterReeds(scene, rng, count = 220) {
-  // reed blades: thin tapered boxes, instanced, clustered in the marsh (south-east)
-  const geo = new THREE.BoxGeometry(0.06, 1.6, 0.02);
-  geo.translate(0, 0.8, 0);
-  colour(geo, PALETTE.reed);
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
-  const mesh = new THREE.InstancedMesh(geo, mat, count);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
-  const up = new THREE.Vector3(0, 1, 0);
-  let placed = 0;
-  for (let i = 0; i < count; i++) {
-    const cx = 18 + (rng() - 0.5) * 26, cz = 16 + (rng() - 0.5) * 22; // 苇沼
-    const x = cx + (rng() - 0.5) * 6, z = cz + (rng() - 0.5) * 6;
-    const h = heightAt(x, z);
-    if (h < 0.4 || h > 2.6) continue;
-    p.set(x, h, z);
-    q.setFromAxisAngle(up, rng() * Math.PI);
-    const sc = 0.7 + rng() * 0.9;
-    s.set(sc, sc, sc);
-    m.compose(p, q, s);
-    mesh.setMatrixAt(placed++, m);
-  }
-  mesh.count = placed;
-  mesh.castShadow = true;
-  scene.add(mesh);
-  return mesh;
-}
-export function scatterGrass(scene, rng, count = 500) {
-  const geo = new THREE.ConeGeometry(0.09, 0.55, 4);
-  geo.translate(0, 0.27, 0);
-  colour(geo, PALETTE.grassBlade);
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
-  const mesh = new THREE.InstancedMesh(geo, mat, count);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
-  const up = new THREE.Vector3(0, 1, 0);
-  let placed = 0, guard = 0;
-  while (placed < count && guard++ < count * 8) {
-    const a = rng() * Math.PI * 2, r = 4 + rng() * 52;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    const h = heightAt(x, z);
-    if (h < 0.5 || h > 3.6) continue;
-    p.set(x, h, z);
-    q.setFromAxisAngle(up, rng() * Math.PI * 2);
-    const sc = 0.8 + rng() * 1.3;
-    s.set(sc, sc, sc);
-    m.compose(p, q, s);
-    mesh.setMatrixAt(placed++, m);
-  }
-  mesh.count = placed;
-  scene.add(mesh);
-  return mesh;
-}
-export function scatterCampGrass(scene, count = 250) {
-  // 营地 30 米圈草簇（调研 #12）：治黄昏图「下半帧空地」；独立种子，不扰动场景 rng 流。
-  // 60% 偏向黄昏机位（eye (-11,5,5) 看 (-3,-2)）的前景象限：营地中心 (-2,2) 的西南侧。
-  // 草形：细短锥（r0.05/h0.4，缩放 0.7–1.2 → 0.28–0.48m）+ 深绿 grassDeep——
-  // 旧版沿用通用草（r0.09/h0.55、缩放至 2.1 倍）在黄昏暖光下读作黄色尖锥（r3 实测），已改。
-  const crng = createRandom(92041);
-  const geo = new THREE.ConeGeometry(0.05, 0.4, 4);
-  geo.translate(0, 0.2, 0);
-  colour(geo, PALETTE.grassDeep);
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
-  const mesh = new THREE.InstancedMesh(geo, mat, count);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
-  const up = new THREE.Vector3(0, 1, 0);
-  let placed = 0, guard = 0;
-  while (placed < count && guard++ < count * 8) {
-    let x, z;
-    if (crng() < 0.6) { // 黄昏机位前景象限：营地西南 15 米扇区
-      x = -2 - crng() * 15; z = 2 + crng() * 15;
-    } else { // 其余 40%：营地中心 30 米圈内均匀
-      const a = crng() * Math.PI * 2, r = crng() * 30;
-      x = -2 + Math.cos(a) * r; z = 2 + Math.sin(a) * r;
+// Per-face tint (seeded, +-amount) — one flat colour per triangle is what
+// keeps a low-poly crown from reading as a plastic cone.
+function tintFaces(geo, rng, amount) {
+  const col = geo.attributes.color;
+  for (let f = 0; f < col.count; f += 3) {
+    const j = 1 + (rng() - 0.5) * 2 * amount;
+    for (let k = 0; k < 3; k++) {
+      col.setXYZ(f + k, col.getX(f + k) * j, col.getY(f + k) * j, col.getZ(f + k) * j);
     }
-    const h = heightAt(x, z);
-    if (h < 0.5 || h > 5.5) continue; // 营地在约 4.3m 高地上：上限 5.5（旧 3.6 把营地草全滤掉了，r2 前景裸地即因此）
-    p.set(x, h, z);
-    q.setFromAxisAngle(up, crng() * Math.PI * 2);
-    const sc = 0.7 + crng() * 0.5;
-    s.set(sc, sc, sc);
-    m.compose(p, q, s);
-    mesh.setMatrixAt(placed++, m);
   }
-  mesh.count = placed;
-  scene.add(mesh);
-  return mesh;
+  col.needsUpdate = true;
 }
-export function berryBush(x, z, rng) {
-  const g = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({ color: PALETTE.grassDeep, roughness: 0.95 });
+// Darken by height: canopy undersides sit in their own shade (0.85 at the
+// bottom of the crown, full colour at the top).
+function shadeByHeight(geo, y0, y1, floor) {
+  const pos = geo.attributes.position, col = geo.attributes.color;
+  for (let i = 0; i < pos.count; i++) {
+    const u = Math.min(1, Math.max(0, (pos.getY(i) - y0) / (y1 - y0)));
+    const j = floor + (1 - floor) * u;
+    col.setXYZ(i, col.getX(i) * j, col.getY(i) * j, col.getZ(i) * j);
+  }
+  col.needsUpdate = true;
+}
+
+// One pine, built once: { wood, crown } template geometries.
+// Trunk: 5 stacked tapered rings whose centres wander 0.02-0.05 m a ring,
+// bottom ring flared 1.35x into a root plate. Branches: 6 whorls, spacing
+// closing upward (1.4 m -> 0.7 m), 3-5 branches a whorl, each branch two
+// segments — out and up 15 degrees, then the tip droops 20 degrees. Leaf
+// pads (flattened, vertex-jittered icosahedra) ride the outer two-thirds of
+// the drooping segment only. Two or three bare stubs below the first whorl.
+export function makePineGeometries(rng) {
+  const wood = [], crown = [];
+  const ringR = [0.21, 0.165, 0.125, 0.09, 0.062, 0.04];
+  const ringY = [0, 1.15, 2.3, 3.4, 4.45, 5.4];
+  const centres = [new THREE.Vector3(0, 0, 0)];
+  for (let i = 0; i < 5; i++) {
+    const next = new THREE.Vector3(
+      centres[i].x + (rng() - 0.5) * 0.09, ringY[i + 1], centres[i].z + (rng() - 0.5) * 0.09);
+    centres.push(next);
+    wood.push(tubePart(
+      new THREE.Vector3(centres[i].x, ringY[i], centres[i].z), next,
+      ringR[i] * (i === 0 ? 1.35 : 1), ringR[i + 1], 7));
+  }
+  const trunkAt = (y) => {
+    for (let i = 0; i < 5; i++) {
+      if (y <= ringY[i + 1]) {
+        const u = (y - ringY[i]) / (ringY[i + 1] - ringY[i]);
+        return new THREE.Vector3().lerpVectors(centres[i], centres[i + 1], u);
+      }
+    }
+    return centres[5].clone();
+  };
+  const pine = new THREE.Color(PALETTE.pine), pineDark = new THREE.Color(PALETTE.pineDark);
+  const whorlY = [2.2, 3.05, 3.8, 4.45, 5.0, 5.45];
+  whorlY.forEach((wy, wi) => {
+    const n = 3 + Math.floor(rng() * 3);
+    const baseA = rng() * Math.PI * 2;
+    const reach = 1.75 * (1 - wi * 0.13);
+    const start = trunkAt(wy);
+    for (let b = 0; b < n; b++) {
+      const a = baseA + (b / n) * Math.PI * 2 + (rng() - 0.5) * 0.45;
+      const dx = Math.cos(a), dz = Math.sin(a);
+      const mid = new THREE.Vector3(
+        start.x + dx * reach * 0.55, wy + reach * 0.55 * 0.27, start.z + dz * reach * 0.55);
+      const end = new THREE.Vector3(
+        mid.x + dx * reach * 0.48, mid.y - reach * 0.48 * 0.36, mid.z + dz * reach * 0.48);
+      wood.push(tubePart(start, mid, 0.028, 0.017, 5));
+      wood.push(tubePart(mid, end, 0.017, 0.007, 5));
+      // leaf pads on the outer two-thirds of the drooping segment
+      for (const t of [0.35, 0.7, 1.0]) {
+        const c = new THREE.Vector3().lerpVectors(mid, end, t);
+        c.x += (rng() - 0.5) * 0.22; c.z += (rng() - 0.5) * 0.22; c.y += (rng() - 0.5) * 0.1;
+        const pad = new THREE.IcosahedronGeometry(0.42 + rng() * 0.26, 0);
+        const pp = pad.attributes.position;
+        for (let vi = 0; vi < pp.count; vi++) {
+          const j = 1 + (rng() - 0.5) * 0.24; // +-12% vertex jitter along each axis
+          pp.setXYZ(vi, pp.getX(vi) * j, pp.getY(vi) * 0.5 * j, pp.getZ(vi) * j);
+        }
+        pad.computeVertexNormals();
+        const m = new THREE.Matrix4().compose(c,
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rng() * Math.PI * 2, 0)),
+          new THREE.Vector3(1.15, 1, 1.15));
+        crown.push({ geo: pad, matrix: m, color: new THREE.Color().lerpColors(pine, pineDark, rng() * 0.7) });
+      }
+    }
+  });
+  // dead stubs below the lowest whorl — the tree's age, written on the trunk
   for (let i = 0; i < 3; i++) {
-    const b = new THREE.Mesh(new THREE.IcosahedronGeometry(0.55 + rng() * 0.25, 0), mat);
-    b.position.set((rng() - 0.5) * 0.7, 0.45, (rng() - 0.5) * 0.7);
-    b.castShadow = true;
-    g.add(b);
+    const sy = 1.1 + rng() * 0.9, a = rng() * Math.PI * 2, s = trunkAt(sy);
+    wood.push(tubePart(s,
+      new THREE.Vector3(s.x + Math.cos(a) * 0.3, sy - 0.14, s.z + Math.sin(a) * 0.3),
+      0.016, 0.007, 5));
   }
-  const berryMat = new THREE.MeshStandardMaterial({ color: PALETTE.berry, roughness: 0.4, emissive: 0x400a12, emissiveIntensity: 0.4 });
-  for (let i = 0; i < 9; i++) {
-    const b = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 5), berryMat);
-    const a = rng() * Math.PI * 2;
-    b.position.set(Math.cos(a) * 0.55, 0.35 + rng() * 0.5, Math.sin(a) * 0.55);
-    g.add(b);
-  }
-  g.position.set(x, heightAt(x, z), z);
-  return g;
+  const woodGeo = mergeParts(wood);
+  const crownGeo = mergeParts(crown);
+  tintFaces(crownGeo, createRandom(99173), 0.10);
+  shadeByHeight(crownGeo, 2.0, 5.6, 0.85);
+  return { wood: woodGeo, crown: crownGeo };
 }
-export { mergeGeos, colour };
+
+// Plant the forest: one instanced pair (trunks / crowns) over the north
+// woods and the island's green band, clear of the camp, the cape, the sea —
+// and clear of the four shot cameras and the cover view corridor, so no
+// tree ever stands between a submission camera and its subject.
+const CAM_CLEAR = [
+  { x: -15.7, z: 2.1, r: 6.5 }, // cover camera
+  { x: -31.5, z: -6.5, r: 5 }, // gather camera
+  { x: -11, z: 6, r: 5 }, // dusk camera
+  { x: -8, z: 10, r: 4.5 }, // night camera
+];
+function nearSegment(x, z, ax, az, bx, bz) {
+  const dx = bx - ax, dz = bz - az;
+  const u = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
+  return Math.hypot(x - (ax + dx * u), z - (az + dz * u));
+}
+export function plantForest(scene, rng, textures) {
+  const { wood, crown } = makePineGeometries(createRandom(5150));
+  const spots = [];
+  let guard = 0;
+  while (spots.length < 46 && guard++ < 900) {
+    const x = -36 + rng() * 66, z = -46 + rng() * 58;
+    if (Math.hypot(x + 2, z - 2) < 11) continue; // camp clearing
+    if (Math.hypot(x - 34, z + 38) < 7) continue; // beacon cape
+    if (heightAt(x, z) < 0.7) continue; // not in the sea
+    if (CAM_CLEAR.some((c) => Math.hypot(x - c.x, z - c.z) < c.r)) continue;
+    if (nearSegment(x, z, -15.7, 2.1, -2, -6) < 5) continue; // cover corridor
+    if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 3.4)) continue;
+    spots.push({ x, z, s: 0.8 + rng() * 0.5, rot: rng() * Math.PI * 2 });
+  }
+  const woodIM = new THREE.InstancedMesh(wood,
+    new THREE.MeshStandardMaterial({ map: textures.bark, roughness: 1 }), spots.length);
+  const crownIM = new THREE.InstancedMesh(crown,
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true }), spots.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  const v = new THREE.Vector3(), sc = new THREE.Vector3();
+  const jr = createRandom(777001);
+  spots.forEach((s, i) => {
+    e.set(0, s.rot, 0); q.setFromEuler(e);
+    v.set(s.x, heightAt(s.x, s.z) - 0.15, s.z);
+    sc.set(s.s, s.s * (0.92 + jr() * 0.16), s.s);
+    m.compose(v, q, sc);
+    woodIM.setMatrixAt(i, m); crownIM.setMatrixAt(i, m);
+    const t = 0.85 + jr() * 0.23; // per-tree brightness / warmth jitter
+    crownIM.setColorAt(i, new THREE.Color(t, t * (0.97 + jr() * 0.06), t));
+  });
+  woodIM.castShadow = true; crownIM.castShadow = true;
+  scene.add(woodIM, crownIM);
+  return spots;
+}
+
+// Camp grass ring: 250 short, thin, deep-green blades within 30 m of the
+// camp, biased to the south-west quadrant the dusk camera looks across, only
+// where the ground is high camp plateau. Fixed seed: the ring is set
+// dressing, not worldgen.
+export function scatterCampGrass(scene) {
+  const rng = createRandom(92041);
+  const blade = new THREE.ConeGeometry(0.05, 0.4, 5);
+  blade.translate(0, 0.2, 0);
+  const mat = new THREE.MeshStandardMaterial({ color: PALETTE.grassDeep, roughness: 1 });
+  const spots = [];
+  let guard = 0;
+  while (spots.length < 250 && guard++ < 4000) {
+    const a = rng() * Math.PI * 2, r = 3 + rng() * 27;
+    const x = -2 + Math.cos(a) * r, z = 2 + Math.sin(a) * r;
+    if (rng() > 0.4 && !(x < -2 && z > 2)) continue; // 60% toward the SW quadrant
+    if (heightAt(x, z) < 4.6) continue;
+    spots.push({ x, z });
+  }
+  const im = new THREE.InstancedMesh(blade, mat, spots.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  const v = new THREE.Vector3(), sc = new THREE.Vector3();
+  spots.forEach((s, i) => {
+    e.set((rng() - 0.5) * 0.3, rng() * Math.PI * 2, (rng() - 0.5) * 0.3); q.setFromEuler(e);
+    const k = 0.7 + rng() * 0.5;
+    v.set(s.x, heightAt(s.x, s.z), s.z); sc.set(k, k, k);
+    m.compose(v, q, sc);
+    im.setMatrixAt(i, m);
+  });
+  scene.add(im);
+  return im;
+}
+
+// Meadow grass: a light scatter over the island's green band so open ground
+// is never a flat colour field.
+export function scatterMeadow(scene, rng) {
+  const blade = new THREE.ConeGeometry(0.06, 0.5, 5);
+  blade.translate(0, 0.25, 0);
+  const mat = new THREE.MeshStandardMaterial({ color: PALETTE.grassBlade, roughness: 1 });
+  const spots = [];
+  let guard = 0;
+  while (spots.length < 700 && guard++ < 6000) {
+    const x = -52 + rng() * 104, z = -52 + rng() * 104;
+    const h = heightAt(x, z);
+    if (h < 1.2 || h > 4.6) continue;
+    if (Math.hypot(x + 2, z - 2) < 4) continue;
+    spots.push({ x, z });
+  }
+  const im = new THREE.InstancedMesh(blade, mat, spots.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  const v = new THREE.Vector3(), sc = new THREE.Vector3();
+  spots.forEach((s, i) => {
+    e.set((rng() - 0.5) * 0.35, rng() * Math.PI * 2, (rng() - 0.5) * 0.35); q.setFromEuler(e);
+    const k = 0.8 + rng() * 0.7;
+    v.set(s.x, heightAt(s.x, s.z), s.z); sc.set(k, k, k);
+    m.compose(v, q, sc);
+    im.setMatrixAt(i, m);
+  });
+  scene.add(im);
+  return im;
+}
