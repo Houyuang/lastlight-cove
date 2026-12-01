@@ -219,51 +219,131 @@ function shade(hex, toward, k) {
 }
 
 // ---------------------------------------------------------------- keeper
-// SAMPLE-V3 PORT (2026-12-01, user decision): the keeper is rebuilt as a
-// contemporary young man per the SAMPLE-V3 text record — 7.5 head-body,
-// sculpted real face (brow / sockets / cheeks / jaw / chin + layered eyes +
-// ridge-tip-wing nose + volume lips), geometric short hair (cap + strand
-// clusters, side part), modern outfit (fitted jacket + white tee + jeans +
-// layered sneakers), three-segment fingers, Adam's apple, wrist watch.
-// Smooth PBR (MeshStandardMaterial, record roughness tiers + Fresnel rim);
-// the toon gradientMap no longer applies to the keeper. Built from the
-// SAMPLE-V3.md text record only — no sample code was read. The three
-// species below are untouched, as are poseKeeper / poseThreat.
-// Colours: PALETTE symbols first; outfit colours are the record's named
-// palette (slate grey / off-white / indigo / grey-white shoes); hair is the
-// record's verbatim #1E150F.
-const SLATE = 0x5b6470;      // record: slate grey (jacket)
-const OFFWHITE = 0xe8e2d4;   // record: off-white (white tee)
-const INDIGO = 0x2e405e;     // record: indigo (jeans)
-const SHOE_GREY = 0xb9bcbe;  // record: grey-white (sneaker knit)
-const HAIR_HEX = 0x1e150f;   // record verbatim: dark brown-black #1E150F
-const IRIS_HEX = 0x2e1c10;   // layered-eye implementation colour: deep brown iris
+// DESIGN BUILD (2026-12-02): the keeper rebuilt from the approved redesign
+// — keeper-redesign-design/DESIGN-BRIEF.md is the authority, LOOK-LOCK the
+// sizing card, the design sheets the visual reference. Translation, not
+// copy: the sheets are painterly concept art; this build speaks the game's
+// low-poly toon language (makeMats family, vertex colour, three-step
+// gradient) so he belongs to the same world as the trees and the species.
+//
+// The man (brief §1/§3): 54, twenty years alone on the cove. Long weathered
+// face, broken nose (bridge bump, tip a shade left), LEFT brow split by a
+// pale scar, left eye a fraction narrower (the wind-squint eye), hooded
+// lids, grey-green eyes, wind-burn on cheekbones and nose, three-day
+// grey-flecked stubble, thin downturned mouth. The outfit tells the same
+// life (brief §4): stitched crack in the hat brim, sail-stitched patch on
+// the LEFT elbow, salt-stiffened hem, rust lining showing only at collar
+// inner / turned cuffs / back vent, rope coil on the back at LOOK-LOCK
+// size, brass lantern soot-darkened on top with the bail polished bright
+// at the thumb, boots scuffed pale at the toes, LEFT boot laced with a
+// rust-red cord. Thin brass ring on the left ring finger; pale rope scar
+// across the right palm. No watch — that was the modern port's invention.
+//
+// Anatomy convention (model faces +Z): his right = -X, his left = +X.
+// Rig field names stay FUNCTIONAL as the rest of the game expects them:
+// rig.armL is the AXE arm (placed at +X, his left), rig.armR is the
+// LANTERN arm (placed at -X, his right). poseKeeper is unchanged.
+//
+// Construction machinery (technique only, per the standard): one spec row
+// drives every dimension; limbs are smooth swept volumes (no flatShading
+// anywhere on the character); both grips are sculpted fists seated on the
+// grip pocket BY CONSTRUCTION and verified numerically (see
+// verify-design.mjs: handle-surface samples inside the fist + wrap rays).
+//
+// KEEPER_SPEC — the spec row. Every keeper dimension derives from it.
+// LIKENESS PASS (LIKENESS-SPEC.md): the row is now driven by PIXEL
+// MEASUREMENTS of the approved design sheet's front figure (1 px =
+// 1.556 mm at body height 1.78 m), not by the brief's text numbers.
+// Where the sheet and the brief disagree, the sheet wins — the two big
+// deviations are logged in LIKENESS-SPEC §3: the drawn figure is 4.93
+// heads tall (brief said 6.5) and its lantern is far larger than the
+// LOOK-LOCK card (0.21 wide, 0.50 grip-to-base).
+const KEEPER_SPEC = {
+  height: 1.78,            // body height, world scale (GDD / LOOK-LOCK)
+  heads: 4.93,             // MEASURED from the sheet: chin y332 -> skull
+                           // crown y~100 = 232 px of the 1,144 px body.
+                           // The brief's 6.5 was never drawn; the sheet's
+                           // stocky big-headed man is the likeness target.
+  headH: 0.361,            // = height / heads (measured)
+  headRx: 0.126, headRz: 0.115, // eye-row width 162 px -> 0.252 m across;
+                           // depth from the sheet's side figure (~0.23 m)
+  shoulderX: 0.225, shoulderY: 1.40, // sheet: shoulder silhouette
+                           // 0.63-0.65 m incl sleeve tops at y~345-430 px
+  hipX: 0.115, hipY: 0.92,
+  armLen: 0.53,            // sheet: shoulder -> wrist 338 px = 0.526 m;
+                           // his fist rides at 0.79 m, mid-thigh
+  legLen: 0.92,            // hip -> sole
+  coat: PALETTE.oilcloth, lining: PALETTE.rustLining,
+  skin: PALETTE.skin, hat: PALETTE.hatBrown,
+  brass: PALETTE.brass, lamp: PALETTE.lampWarm,
+  coilW: 0.22, coilH: 0.29, coilCY: 1.30, // LOOK-LOCK rope coil, verbatim
+                           // (the sheet draws it bigger; brief §2 flags
+                           // that as undecided design emphasis — not taken)
+  lantern: { w: 0.21, h: 0.50 },          // MEASURED from the sheet
+                           // (LIKeness-SPEC §3.2): body 0.366 + bail arch
+                           // to the grip = 0.50 grip-to-base, 0.21 wide.
+                           // Deviates from LOOK-LOCK 0.12 x 0.27 — the
+                           // sheet's lamp is a head-tall mass block, and
+                           // the sheet is this round's source of truth.
+};
 
-// Dimensions: 7.5 head-body (record: 1.8086 m total / 0.2376 m head / 7.61;
-// ported at 1.80 / 0.24 / 7.50 so scene scale and pose anchors stay put).
-const TOTAL_H = 1.80;
-const HEAD_H = 0.24;
-const HEAD_RX = 0.0848;  // record head width 0.1695
-const HEAD_RY = HEAD_H / 2;
-const HEAD_RZ = 0.1017;  // record head depth 0.2034
+const TOTAL_H = KEEPER_SPEC.height;
+const HEAD_H = KEEPER_SPEC.headH;
+const HEAD_RX = KEEPER_SPEC.headRx;
+// Ellipsoid radius for the skull: slightly more than HEAD_H/2, because
+// the sculpt's jaw-underside lift shortens the measured crown-to-chin.
+// Likeness pass: HEAD_H is now the measured 0.361; RY 0.188 with the
+// underside lift at 0.024 (in sculptHeadGeometry) builds a head that
+// measures ≈ 0.361 m (verify-design.mjs) — the sheet's 4.93-head
+// proportion as built, not just as specced.
+const HEAD_RY = 0.188;
+const HEAD_RZ = KEEPER_SPEC.headRz;
 const CROWN_Y = TOTAL_H;
-const HEAD_CY = CROWN_Y - HEAD_RY;   // head centre height
-const HEAD_PIVOT_Y = 1.552;          // neck joint
-const SHOULDER_Y = 1.452;
-const SHOULDER_X = 0.172;
-const HIP_Y = 0.90;
-const HIP_X = 0.096;
+const HEAD_CY = CROWN_Y - HEAD_RY;   // head centre height (1.592)
+const HEAD_PIVOT_Y = 1.47;           // neck joint
+const SHOULDER_Y = KEEPER_SPEC.shoulderY;
+const SHOULDER_X = KEEPER_SPEC.shoulderX;
+const HIP_Y = KEEPER_SPEC.hipY;
+const HIP_X = KEEPER_SPEC.hipX;
+
+// Hair: dark brown from the hat-brown family, greyed at the temples.
+const HAIR_HEX = (() => new THREE.Color(PALETTE.hatBrown).multiplyScalar(0.52).getHex())();
+const HAIR_GREY = (() => new THREE.Color(PALETTE.rock).lerp(new THREE.Color(PALETTE.sand), 0.25).getHex())();
+// Iris: grey-green derived from the palette (oilcloth pulled toward skin).
+const IRIS_HEX = (() => new THREE.Color(PALETTE.oilcloth).lerp(new THREE.Color(PALETTE.skin), 0.38).getHex())();
+// Wind-burn: skin pulled toward the rust lining (brief §3: frozen, not rouge).
+// Round 2 calibration: 0.42 -> 0.34 toward rust with a hat-brown admixture —
+// at 0.42 the field rendered pink (rouge); frozen skin reads browner.
+const WINDBURN_HEX = (() => new THREE.Color(PALETTE.skin).lerp(new THREE.Color(PALETTE.rustLining), 0.34).lerp(new THREE.Color(PALETTE.hatBrown), 0.12).getHex())();
 
 // Grip pocket in hand-local space: the point a held handle's axis passes
 // through. createKeeper places the axe shaft and the lantern bail apex
 // exactly on it, and buildHand centres the sculpted fist on it, so the
-// fist physically closes on the tool (RESCUE 2026-12-01: previously the
-// tools were placed near the hand but never in it — the axe floated
-// beside the arm and the palm slapped onto the lantern cap).
+// fist physically closes on the tool (proven construction, kept).
 const GRIP_CY = -0.115, GRIP_CZ = 0.034;
 // The axe's tilt in arm space (head forward, butt kicked out). Shared:
 // buildHand basis-rotates the axe fist onto this exact haft direction.
 const AXE_TILT = [0.28, 0, -0.06];
+
+// sweepPath/resampleProfile take {t, r} key objects; this wraps the
+// [t, r] pairs used throughout the keeper section.
+const prof = (pairs) => pairs.map(([t, r]) => ({ t, r }));
+
+// sweepPath's index winding faces INWARD (measured on a limb sweep:
+// 0/240 normals outward, vs 248/248 on a lathe of the same factory).
+// The shipped species never showed it — dark hides read as shadow, and
+// the far inner wall fills the silhouette — but a hero character in
+// daylight renders his sleeves as their own insides. Flip the winding
+// on the keeper's own sweeps only; the species keep their shipped look.
+function fixSweep(geo) {
+  const idx = geo.index.array;
+  for (let i = 0; i < idx.length; i += 3) {
+    const t = idx[i + 1]; idx[i + 1] = idx[i + 2]; idx[i + 2] = t;
+  }
+  geo.index.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
 
 function ellipsoid(rx, ry, rz, w = 24, h = 16) {
   const g = new THREE.SphereGeometry(1, w, h);
@@ -288,20 +368,26 @@ function gauss2(dx, dy, s) {
 }
 
 // ---------------------------------------------------------------- face texture
-// RESCUE (2026-12-01): the geometric dot-face (bead eyes, floating lid
-// slivers, blob brows) failed the magnified review. The features are now
-// PAINTED: a procedurally drawn canvas texture — sclera + iris + pupil +
-// lash line + shaped brows + lip colour + nose shading — in
-// equirectangular UV space. sculptHeadGeometry assigns the skull UVs
-// from the same projection, so feature placement is exact by
-// construction. Zero external assets: drawn at build time, PALETTE only.
+// The face is PAINTED, procedurally, in equirectangular UV space (the
+// game's proven pipeline: sculptHeadGeometry assigns skull UVs from the
+// same projection, so every painted feature lands on its sculpted seat by
+// construction). This build art-directs the map from the design brief's
+// feature list (§3) instead of the old contemporary portrait:
+//   * wind-burn washes across cheekbones + nose (frozen red, rust-derived)
+//   * grey-green irises; his LEFT eye (+X) a fraction narrower, both
+//     hooded — a heavy lid shadow band + fold line above each almond
+//   * crow's feet at the outer corners; two faint forehead weather lines
+//   * heavy, low, fairly straight brows; the LEFT brow is drawn in two
+//     segments with a pale scar stroke crossing the gap (his left only)
+//   * grey-flecked three-day stubble, heaviest at chin centre + temples
+//   * thin lips, mouth line downturned at the corners (a mouth used to
+//     being pressed shut, not an unhappy one)
+// Zero external assets: drawn at build time, palette colours only.
 const FACE_TEX_W = 2048, FACE_TEX_H = 1024;
 
 // Head-local (x, y) on the face -> canvas pixel, via the equirectangular
 // projection of the ellipsoid direction (headSurfaceZ gives the surface).
-// Canvas y is flipped against texture v (CanvasTexture flipY): the row
-// for v is (1 - v) * H. Getting this wrong mirrors every feature about
-// the eye line — brows land on the cheeks (caught in lab review).
+// Canvas y is flipped against texture v (CanvasTexture flipY).
 function faceUV(x, y) {
   const z = headSurfaceZ(x, y);
   let dx = x / HEAD_RX, dy = y / HEAD_RY, dz = z / HEAD_RZ;
@@ -338,1077 +424,1483 @@ function buildFaceTexture() {
     ctx.fillStyle = style;
     ctx.beginPath(); ctx.ellipse(cx, cy, rx * MX, ry * MY, 0, 0, Math.PI * 2); ctx.fill();
   };
-  // -- complexion washes (the old paintHead zones, baked into the map) --
-  wash(0.045, -0.018, 0.030, 0.024, 0xcf8f66, 0.30, 26);   // cheek warmth R
-  wash(-0.045, -0.018, 0.030, 0.024, 0xcf8f66, 0.30, 26);  // cheek warmth L
-  wash(0, -0.024, 0.016, 0.026, 0xcf8f66, 0.28, 22);       // nose warmth
-  wash(0.0365, 0.004, 0.027, 0.016, 0x1e2a30, 0.13, 22);   // socket shade R
-  wash(-0.0365, 0.004, 0.027, 0.016, 0x1e2a30, 0.13, 22);  // socket shade L
-  wash(0, -0.098, 0.056, 0.020, 0x1e2a30, 0.10, 30);       // jaw shadow
-  // -- stubble speckle on the jaw band (deterministic) --
+  const stroke = (x0, y0, x1, y1, style, wMeters, blurPx = 0) => {
+    const [ax, ay] = faceUV(x0, y0); const [bx, by] = faceUV(x1, y1);
+    ctx.save();
+    if (blurPx) ctx.filter = `blur(${blurPx}px)`;
+    ctx.strokeStyle = style; ctx.lineWidth = Math.max(1.2, wMeters * MX); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    ctx.restore();
+  };
+  // LIKENESS PASS: the whole feature map is re-based on the measured
+  // sheet addresses (LIKENESS-SPEC §2) — eyes (±0.053, -0.030), brows
+  // at +0.004, cheekbones (±0.082, -0.062), mouth at -0.128, chin at
+  // -0.180. Round 2's map belonged to the smaller round head.
+  const EYE_X = 0.053, EYE_Y = -0.030;
+  // -- complexion zoning --
+  wash(0.062, -0.055, 0.038, 0.030, 0xcf8f66, 0.22, 26);   // cheek warmth R (his left)
+  wash(-0.062, -0.055, 0.038, 0.030, 0xcf8f66, 0.22, 26);  // cheek warmth L
+  wash(EYE_X, -0.026, 0.034, 0.020, 0x1e2a30, 0.10, 20);   // socket shade
+  wash(-EYE_X, -0.026, 0.034, 0.020, 0x1e2a30, 0.10, 20);
+  wash(0.068, -0.100, 0.032, 0.020, 0x1e2a30, 0.17, 22);   // sub-cheek hollow (years, not fat) — painted at delivery strength: the toon bands erase the sculpt's hollow, so the paint carries it
+  wash(-0.068, -0.100, 0.032, 0.020, 0x1e2a30, 0.17, 22);
+  wash(0, -0.150, 0.070, 0.026, 0x1e2a30, 0.10, 30);       // jaw shadow
+  // -- wind-burn: WEATHERED TEXTURE, not rouge (round 2). Round 1 laid
+  //    two round blurred discs on the cheeks and they read as blush.
+  //    Real wind-burn is a field: elongated streaks dragged along the
+  //    cheekbone's diagonal (the wind's direction), a speckle of
+  //    chapped points inside the field, and short broken-capillary
+  //    strokes — irregular edges everywhere, no circles. It sits on
+  //    the cheekbones and across the nose (brief §3: 冻的，不是腮红). --
+  {
+    const rng = mulberry(19);
+    const burn = new THREE.Color(WINDBURN_HEX);
+    const burnDeep = new THREE.Color(shade(WINDBURN_HEX, PALETTE.rustLining, 0.30));
+    for (const sx of [-1, 1]) {
+      // streak field: overlapping elongated washes along the bone.
+      // Likeness pass: the field is re-centred on the measured
+      // cheekbone (±0.082, -0.062) and dragged along its diagonal;
+      // alphas stay at the round-2 calibration (at first strength it
+      // pooled under the eyes and read as bruising).
+      for (let i = 0; i < 7; i++) {
+        const t = i / 6;
+        wash(sx * (0.038 + t * 0.058), -0.048 - t * 0.026 + (rng() - 0.5) * 0.005,
+          0.020 + rng() * 0.010, 0.0065 + rng() * 0.003,
+          rng() < 0.4 ? burnDeep : WINDBURN_HEX, 0.10 + rng() * 0.09, 7);
+      }
+      // chapped speckle inside the field
+      for (let i = 0; i < 260; i++) {
+        const x = sx * (0.034 + rng() * 0.062), y = -0.042 - rng() * 0.042;
+        const [px, py] = faceUV(x, y);
+        ctx.fillStyle = rgba(rng() < 0.5 ? burn : burnDeep, 0.07 + rng() * 0.10);
+        ctx.fillRect(px, py, 1.4 + rng() * 1.6, 1.2 + rng() * 1.2);
+      }
+      // broken capillaries: short thin strokes, mostly horizontal drag
+      for (let i = 0; i < 9; i++) {
+        const x = sx * (0.042 + rng() * 0.046), y = -0.046 - rng() * 0.032;
+        stroke(x, y, x + sx * (0.005 + rng() * 0.006), y + (rng() - 0.5) * 0.002,
+          rgba(burnDeep, 0.10 + rng() * 0.08), 0.0008, 0);
+      }
+    }
+    // across the nose: a dragged band + speckle on the tip (the nose
+    // runs -0.028 bridge -> -0.095 tip on the measured face)
+    for (let i = 0; i < 5; i++) {
+      wash((rng() - 0.5) * 0.010, -0.052 - i * 0.009, 0.016, 0.0055,
+        WINDBURN_HEX, 0.15 + rng() * 0.10, 6);
+    }
+    for (let i = 0; i < 90; i++) {
+      const [px, py] = faceUV((rng() - 0.5) * 0.026, -0.078 - rng() * 0.024);
+      ctx.fillStyle = rgba(burnDeep, 0.10 + rng() * 0.14);
+      ctx.fillRect(px, py, 1.4, 1.2);
+    }
+  }
+  // -- forehead weather lines (faint, two) --
+  stroke(-0.048, 0.050, 0.048, 0.050, rgba(ink, 0.10), 0.0016, 3);
+  stroke(-0.042, 0.066, 0.042, 0.066, rgba(ink, 0.08), 0.0014, 3);
+  // -- glabella furrows: the two deep vertical lines between the
+  //    brows. The sculpt carves them (see sculptHeadGeometry); the
+  //    paint darkens the grooves so they survive the toon bands. On
+  //    the sheet they run from above the brow line down between the
+  //    eyes — the face's signature scowl of concentration, not anger.
+  for (const sx of [-1, 1]) {
+    stroke(sx * 0.0075, 0.018, sx * 0.0068, -0.008, rgba(ink, 0.34), 0.0018, 1);
+    stroke(sx * 0.0135, 0.014, sx * 0.0128, -0.002, rgba(ink, 0.16), 0.0013, 1);
+  }
+  // -- stubble: three-day, grey-flecked; heaviest at chin centre, grey
+  //    heaviest toward the temples (brief §3) --
   {
     const rng = mulberry(7);
-    ctx.fillStyle = rgba(new THREE.Color(0x2a1c12), 1);
-    for (let i = 0; i < 1100; i++) {
+    const dark = new THREE.Color(shade(PALETTE.skin, PALETTE.hatBrown, 0.72));
+    const grey = new THREE.Color(shade(PALETTE.skin, PALETTE.rock, 0.50));
+    for (let i = 0; i < 4200; i++) {
       const a = rng() * Math.PI * 2, rr = Math.sqrt(rng());
-      const x = Math.cos(a) * rr * 0.050, y = -0.084 + Math.sin(a) * rr * 0.027;
-      if (Math.abs(x) < 0.021 && y > -0.072 && y < -0.048) continue; // lips clear
+      const x = Math.cos(a) * rr * 0.076, y = -0.148 + Math.sin(a) * rr * 0.048;
+      if (Math.abs(x) < 0.043 && y > -0.142 && y < -0.114) continue; // lips clear (measured mouth: y -0.128, half-width 0.040)
+      const chinW = Math.exp(-((x / 0.026) ** 2)) * 0.5;              // chin centre heavier
+      const templeW = smooth01(0.070, 0.110, Math.abs(x));            // grey toward temples
+      if (rng() > 0.45 + chinW) continue;
       const [px, py] = faceUV(x, y);
-      ctx.globalAlpha = 0.04 + rng() * 0.06;
-      ctx.fillRect(px, py, 1.6, 1.6);
+      // Grey heaviest at the chin centre and toward the temples — on
+      // the sheet the chin beard reads almost white-grey (brief §3:
+      // 花白以两鬓和下巴中央为重).
+      const chinGrey = Math.exp(-((x / 0.024) ** 2)) * smooth01(0.118, 0.155, -y) * 0.55;
+      const c = rng() < templeW * 0.8 + chinGrey + 0.18 ? grey : dark;
+      ctx.fillStyle = rgba(c, 1);
+      ctx.globalAlpha = 0.13 + rng() * 0.15;
+      ctx.fillRect(px, py, 1.8, 1.8);
     }
     ctx.globalAlpha = 1;
   }
-  // -- nose shading: side walls, nostrils, sub-nose shadow --
+  // -- nose shading: side walls, nostrils, sub-nose shadow (the bridge
+  //    bump and the left-deviated tip are geometry, in the sculpt field).
+  //    Likeness pass: re-seated on the measured nose (bridge -0.028 ->
+  //    tip -0.095, nostril line -0.084, wing span 0.062). --
   ctx.lineCap = 'round';
   for (const sx of [-1, 1]) {
-    const [nx0, ny0] = faceUV(sx * 0.0105, 0.006);
-    const [nx1, ny1] = faceUV(sx * 0.0090, -0.022);
+    const [nx0, ny0] = faceUV(sx * 0.0155, -0.026);
+    const [nx1, ny1] = faceUV(sx * 0.0130, -0.078);
     ctx.save(); ctx.filter = 'blur(4px)';
-    ctx.strokeStyle = rgba(ink, 0.17); ctx.lineWidth = 0.0042 * MX;
+    ctx.strokeStyle = rgba(ink, 0.17); ctx.lineWidth = 0.0052 * MX;
     ctx.beginPath(); ctx.moveTo(nx0, ny0); ctx.lineTo(nx1, ny1); ctx.stroke();
     ctx.restore();
-    ell(sx * 0.0052, -0.0378, 0.0034, 0.0020, 'rgba(42,28,18,0.55)');
+    ell(sx * 0.0092 - 0.0022, -0.0865, 0.0038, 0.0022, 'rgba(42,28,18,0.45)'); // nostrils follow the tip left
   }
-  wash(0, -0.0408, 0.010, 0.0028, 0x1e2a30, 0.16, 5);
-  // -- eyes: sclera almond, iris, pupil, highlights, lash + lid lines --
+  wash(-0.0022, -0.0895, 0.014, 0.0036, 0x1e2a30, 0.16, 5);
+  // Nasolabial folds: the age lines from nose wing to mouth corner —
+  // two soft segments a side, at the measured fold line and painted
+  // stronger than round 2 (0.22 -> 0.30): the sculpt now carves the
+  // groove too, and paint + geometry together carry the fold.
+  for (const sx of [-1, 1]) {
+    stroke(sx * 0.0200, -0.082, sx * 0.0275, -0.103, rgba(ink, 0.30), 0.0016, 2);
+    stroke(sx * 0.0275, -0.103, sx * 0.0305, -0.117, rgba(ink, 0.24), 0.0015, 2);
+  }
+  // -- eyes: narrow, hooded, deep-set (round 2 redesign from the face
+  //    sheet — this is the language fix, not a touch-up). Round 1's eye
+  //    read as a big round cartoon eye: near-white sclera #efe9df, a
+  //    large iris and a bright highlight on a wide-open almond. The
+  //    design's eye is a slit under a heavy brow: the almond is narrower
+  //    and flatter, the sclera sits in socket shadow (skin pulled toward
+  //    hat-brown, never white), the iris is smaller and CUT by the
+  //    hooded upper lid (a skin band painted over its top third), and
+  //    the highlight is a whisper. sx = +1 is HIS LEFT eye: a fraction
+  //    narrower (the wind-squint eye, brief §3). --
   const drawEye = (sx) => {
-    const [cx, cy] = faceUV(sx * 0.0365, 0.002);
-    const w = 0.0238 * MX, h = 0.0106 * MY;
+    const narrow = sx > 0 ? 0.88 : 1.0;
+    const [cx, cy] = faceUV(sx * EYE_X, EYE_Y);
+    // Likeness pass: the sheet's eye is WIDE but short (0.046 x 0.019
+    // measured) — a long hooded slit, not round 2's small almond
+    // (0.0275 wide belonged to the young port's proportions).
+    const w = 0.046 * MX, h = 0.020 * MY * narrow;
+    // Socket shade: the whole eye sits IN the sculpted socket — a soft
+    // dark pocket around the almond, plus the brow ridge's cast band.
+    wash(sx * EYE_X, EYE_Y + 0.002, 0.027, 0.016, 0x1e2a30, 0.15, 9);
+    wash(sx * EYE_X, EYE_Y + 0.0145, 0.026, 0.0085, 0x1e2a30, 0.17, 8);
     ctx.beginPath();
     ctx.moveTo(cx - w / 2, cy);
-    ctx.quadraticCurveTo(cx, cy - h * 1.18, cx + w / 2, cy);
-    ctx.quadraticCurveTo(cx, cy + h * 0.74, cx - w / 2, cy);
+    ctx.quadraticCurveTo(cx, cy - h * 1.05, cx + w / 2, cy);
+    ctx.quadraticCurveTo(cx, cy + h * 0.66, cx - w / 2, cy);
     ctx.closePath();
-    ctx.fillStyle = '#f5f1ea'; ctx.fill();
+    // Sclera in shadow: warm grey derived from the palette skin — an
+    // eye-white that has never been white in this light.
+    ctx.fillStyle = css(shade(PALETTE.skin, PALETTE.hatBrown, 0.34)); ctx.fill();
     ctx.save(); ctx.clip();
-    const ir = 0.0059 * MX;
-    const ig = ctx.createRadialGradient(cx, cy, ir * 0.15, cx, cy, ir);
-    ig.addColorStop(0, '#54341c'); ig.addColorStop(0.55, '#2e1c10'); ig.addColorStop(1, '#120b06');
+    // Corner shadows: the almond darkens toward both canthi.
+    for (const csx of [-1, 1]) {
+      const cg = ctx.createRadialGradient(cx + csx * w * 0.46, cy, 0, cx + csx * w * 0.46, cy, w * 0.30);
+      cg.addColorStop(0, 'rgba(30,20,14,0.42)'); cg.addColorStop(1, 'rgba(30,20,14,0)');
+      ctx.fillStyle = cg; ctx.fillRect(cx - w / 2, cy - h * 1.2, w, h * 2.4);
+    }
+    const ir = 0.0095 * MX; // sheet iris Ø ~0.023 drawn; 0.019 built — the drawing exaggerates, the lid cut keeps it grave
+    const icy = cy + h * 0.05; // iris sits low; the lid takes its top
+    const ig = ctx.createRadialGradient(cx, icy, ir * 0.15, cx, icy, ir);
+    ig.addColorStop(0, css(shade(IRIS_HEX, PALETTE.skin, 0.22)));
+    ig.addColorStop(0.55, css(shade(IRIS_HEX, PALETTE.sand, 0.14)));
+    ig.addColorStop(1, css(shade(IRIS_HEX, PALETTE.hatBrown, 0.62)));
     ctx.fillStyle = ig;
-    ctx.beginPath(); ctx.arc(cx, cy + h * 0.03, ir, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(10,6,4,0.85)'; ctx.lineWidth = Math.max(1.5, 0.0009 * MX);
-    ctx.beginPath(); ctx.arc(cx, cy + h * 0.03, ir - ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, icy, ir, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(10,8,6,0.85)'; ctx.lineWidth = Math.max(1.5, 0.0009 * MX);
+    ctx.beginPath(); ctx.arc(cx, icy, ir - ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke();
     ctx.fillStyle = '#060505';
-    ctx.beginPath(); ctx.arc(cx, cy + h * 0.03, 0.0028 * MX, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.95)';
-    ctx.beginPath(); ctx.arc(cx - ir * 0.36, cy - ir * 0.34, 0.0016 * MX, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.beginPath(); ctx.arc(cx + ir * 0.30, cy + ir * 0.36, 0.0009 * MX, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, icy, 0.0024 * MX, 0, Math.PI * 2); ctx.fill();
+    // The hooded lid: a skin band laid over the top of the almond,
+    // its lower edge soft — the lid HANGS over the eye (brief §3
+    // 上眼睑微垂). This, not the almond outline, sets the eye's shape.
+    // It covers the iris's top ~third (first round-2 pass covered
+    // nearly all of it and the eyes read shut; the sheet's calm gaze
+    // keeps the iris visible under the lid).
+    ctx.filter = 'blur(2.5px)';
+    ctx.fillStyle = css(shade(PALETTE.skin, PALETTE.hatBrown, 0.10));
+    ctx.fillRect(cx - w / 2 - 2, cy - h * 1.25, w + 4, h * 0.92);
+    ctx.filter = 'none';
+    // One dim catchlight, low alpha: a calm level gaze does not sparkle.
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.arc(cx - ir * 0.30, icy - ir * 0.28, 0.0010 * MX, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
+    // Lash line along the lid's lower edge (below the almond's top arc),
+    // lower lid line, lid fold line higher up.
     ctx.beginPath();
-    ctx.moveTo(cx - w / 2, cy);
-    ctx.quadraticCurveTo(cx, cy - h * 1.18, cx + w / 2, cy);
-    ctx.strokeStyle = '#191008'; ctx.lineWidth = Math.max(2, 0.0021 * MX); ctx.stroke();
+    ctx.moveTo(cx - w / 2, cy - h * 0.10);
+    ctx.quadraticCurveTo(cx, cy - h * 0.48, cx + w / 2, cy - h * 0.10);
+    ctx.strokeStyle = '#191008'; ctx.lineWidth = Math.max(2, 0.0017 * MX); ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(cx - w * 0.46, cy + h * 0.10);
-    ctx.quadraticCurveTo(cx, cy + h * 0.74, cx + w * 0.46, cy + h * 0.10);
+    ctx.moveTo(cx - w * 0.46, cy + h * 0.08);
+    ctx.quadraticCurveTo(cx, cy + h * 0.66, cx + w * 0.46, cy + h * 0.08);
     ctx.strokeStyle = 'rgba(90,55,35,0.40)'; ctx.lineWidth = Math.max(1.2, 0.0008 * MX); ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(cx - w * 0.36, cy - h * 1.02);
-    ctx.quadraticCurveTo(cx, cy - h * 1.55, cx + w * 0.36, cy - h * 1.02);
-    ctx.strokeStyle = 'rgba(90,55,35,0.20)'; ctx.lineWidth = Math.max(1.2, 0.0009 * MX); ctx.stroke();
+    ctx.moveTo(cx - w * 0.40, cy - h * 1.42);
+    ctx.quadraticCurveTo(cx, cy - h * 2.0, cx + w * 0.40, cy - h * 1.42);
+    ctx.strokeStyle = 'rgba(90,55,35,0.30)'; ctx.lineWidth = Math.max(1.2, 0.0010 * MX); ctx.stroke();
+    // Crow's feet: four short strokes fanning from the outer corner,
+    // deeper than round 1 (0.20 -> 0.26) — twenty years of squinting
+    // at bright water is written here (brief §3).
+    const ox = sx * (EYE_X + 0.0265), oy = EYE_Y + 0.001;
+    for (let f = 0; f < 4; f++) {
+      const dy = (f - 1.5) * 0.0028;
+      stroke(ox, oy + dy * 0.4, ox + sx * 0.0080, oy + dy + (f >= 2 ? 0.0016 : 0), rgba(ink, 0.26), 0.0011, 1);
+    }
   };
   drawEye(1); drawEye(-1);
-  // -- brows: tapered filled shapes (thick mid, arched, fine tail) --
-  const drawBrow = (sx) => {
-    const bx = sx * 0.0365, by = 0.0295, len = 0.0315, thick = 0.0054;
+  // -- brows: heavy, low, fairly straight. HIS LEFT brow (+X) is split
+  //    by the old scar (brief §3, the identity mark): two segments and a
+  //    pale stroke crossing the gap. The right brow is whole. --
+  const browPath = (sx, t0, t1) => {
+    // Likeness pass: the sheet's brows are LONG and HEAVY — measured
+    // len 0.088, thick 0.015, centred at y +0.004, spanning nearly the
+    // whole eye-to-temple width. Round 2's (len 0.034, thick 0.0095 at
+    // y 0.0298) were half-size and a full eye-height too high.
+    const bx = sx * EYE_X, by = 0.004, len = 0.088, thick = 0.015;
     const pts = [];
-    for (let i = 0; i <= 10; i++) {
-      const t = i / 10;
+    const N = 8;
+    for (let i = 0; i <= N; i++) {
+      const t = t0 + (t1 - t0) * (i / N);
       pts.push([
         bx + sx * (t - 0.5) * len,
-        by + Math.sin(t * Math.PI) * 0.0028 - t * 0.0012,
-        thick * (0.35 + 0.65 * Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.72)) * (1 - 0.35 * t),
+        by + Math.sin(t * Math.PI) * 0.0016 - t * 0.0010, // flatter arch than a young brow
+        thick * (0.45 + 0.55 * Math.sin(Math.min(1, t * 1.1) * Math.PI * 0.72)) * (1 - 0.30 * t),
       ]);
     }
     ctx.beginPath();
     pts.forEach(([x, y, th], i) => { const [px, py] = faceUV(x, y + th / 2); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
     for (let i = pts.length - 1; i >= 0; i--) { const [px, py] = faceUV(pts[i][0], pts[i][1] - pts[i][2] / 2); ctx.lineTo(px, py); }
     ctx.closePath();
-    ctx.fillStyle = '#2a1c11'; ctx.fill();
+    ctx.fillStyle = '#241a10'; ctx.fill();
   };
-  drawBrow(1); drawBrow(-1);
-  // -- lips: colour mass + mouth line + lower-lip light --
-  ell(0, -0.0578, 0.0162, 0.0028, css(shade(PALETTE.skin, PALETTE.rustLining, 0.42)));
-  ell(0, -0.0638, 0.0135, 0.0034, css(shade(PALETTE.skin, PALETTE.rustLining, 0.34)));
+  browPath(-1, 0, 1);            // his right brow: whole
+  browPath(1, 0, 0.42);          // his left brow: inner segment
+  browPath(1, 0.58, 1);          // his left brow: outer segment
+  // The scar itself: a pale stroke slanting across the gap, running a
+  // little above and below the brow line, as scars do.
+  stroke(EYE_X - 0.0015, 0.0135, EYE_X + 0.0028, -0.0035, rgba(new THREE.Color(shade(PALETTE.skin, PALETTE.lampWarm, 0.35)), 0.95), 0.0034, 1);
+  // -- lips: thin, the mouth line downturned at the corners (brief §3).
+  //    Likeness pass: the mouth is at the measured address (y -0.128)
+  //    and the measured WIDTH (0.080 — round 2's 0.032-wide mouth was
+  //    the young port's; the sheet's mouth is wide and pressed). --
+  ell(0, -0.1245, 0.0400, 0.0030, css(shade(PALETTE.skin, PALETTE.rustLining, 0.52)));
+  ell(0, -0.1325, 0.0340, 0.0038, css(shade(PALETTE.skin, PALETTE.rustLining, 0.44)));
   {
-    const [lx0, ly0] = faceUV(-0.0155, -0.0598);
-    const [lx1, ly1] = faceUV(0.0155, -0.0598);
-    const [lxc, lyc] = faceUV(0, -0.0588);
+    const [lx0, ly0] = faceUV(-0.0400, -0.1285);
+    const [lx1, ly1] = faceUV(0.0400, -0.1285);
+    const [lxc, lyc] = faceUV(0, -0.1262);
     ctx.strokeStyle = css(shade(PALETTE.skin, PALETTE.rustLining, 0.62));
     ctx.lineWidth = Math.max(1.5, 0.0015 * MX);
     ctx.beginPath(); ctx.moveTo(lx0, ly0); ctx.quadraticCurveTo(lxc, lyc, lx1, ly1); ctx.stroke();
   }
-  wash(0, -0.0645, 0.007, 0.0016, 0xffffff, 0.10, 3);
+  wash(0, -0.1335, 0.009, 0.0016, 0xffffff, 0.08, 3);
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
 }
 
-// Keeper materials: MeshStandardMaterial tiers from the record (skin 0.58 /
-// hair 0.66 / jacket 0.92 / denim 0.88 / tee 0.95 / shoe knit 0.62 / metal
-// 0.34 + metalness 0.88 / eye 0.14-0.25), Fresnel warm rim on skin + jacket.
-function makeKeeperMats() {
-  const skin = withRim(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58, envMapIntensity: 0.30 }));
-  // RESCUE: the skull wears the painted face texture (no vertex colours —
-  // the map carries the complexion; paintHead's attribute is unused here).
-  const skinHead = withRim(new THREE.MeshStandardMaterial({ map: buildFaceTexture(), roughness: 0.58, envMapIntensity: 0.30 }));
-  const hair = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.66, envMapIntensity: 0.22 });
-  const jacket = withRim(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }));
-  const denim = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
-  const tee = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
-  const shoe = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 });
-  const lip = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 });
-  const eye = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.2, envMapIntensity: 1.2 });
-  const metal = new THREE.MeshStandardMaterial({ color: 0xb9bec4, roughness: 0.34, metalness: 0.88 });
-  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x3a3f45, roughness: 0.4, metalness: 0.85 });
-  const strap = new THREE.MeshStandardMaterial({ color: 0x2a2320, roughness: 0.7 });
-  const watchFace = new THREE.MeshStandardMaterial({ color: 0x14181c, roughness: 0.25, metalness: 0.3 });
-  return { skin, skinHead, hair, jacket, denim, tee, shoe, lip, eye, metal, darkMetal, strap, watchFace };
+// STYLE PASS — weathered coat map: the shared oilcloth weave redrawn
+// with a blotch layer (dark grime blooms, pale worn patches, faint
+// vertical rain streaks) so no large clean flat fill survives on the
+// coat at read distance. Keeper-only: the world's oilcloth texture is
+// untouched; this clone lives on the keeper's coat material alone.
+// Deterministic (seeded) so every build weathers identically.
+function weatheredCoatMap(srcTex) {
+  const S = 512;
+  const cv = document.createElement('canvas');
+  cv.width = S; cv.height = S;
+  const ctx = cv.getContext('2d');
+  if (srcTex && srcTex.image) ctx.drawImage(srcTex.image, 0, 0, S, S);
+  let seed = 90210;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  // dark grime blooms
+  for (let i = 0; i < 210; i++) {
+    const x = rnd() * S, y = rnd() * S, r = 12 + rnd() * 52;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(16,20,16,${0.05 + rnd() * 0.09})`);
+    g.addColorStop(1, 'rgba(16,20,16,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // pale worn patches (sun/salt bleaching)
+  for (let i = 0; i < 130; i++) {
+    const x = rnd() * S, y = rnd() * S, r = 8 + rnd() * 34;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(196,186,158,${0.04 + rnd() * 0.07})`);
+    g.addColorStop(1, 'rgba(196,186,158,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // rain streaks: faint vertical runs
+  ctx.globalAlpha = 0.05;
+  for (let i = 0; i < 90; i++) {
+    const x = rnd() * S, y = rnd() * S, len = 20 + rnd() * 70;
+    ctx.strokeStyle = rnd() > 0.5 ? '#0c100c' : '#b9ac8e';
+    ctx.lineWidth = 1 + rnd() * 2;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (rnd() - 0.5) * 3, y + len); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
 }
 
-// Sculpted skull: displacement field over the ellipsoid — forehead, brow
-// ridge, nose bridge + tip mass, eye sockets, cheekbones, jaw angle,
-// temples, chin. All offsets are metres on the finished head.
-function sculptHeadGeometry() {
-  const g = new THREE.SphereGeometry(1, 56, 40);
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    // Cranium shaping: slimmer jaw, tapered back of head, chin forward.
-    if (y < 0) {
-      const k = -y;
-      x *= (1 - 0.14 * k * k);
-      if (z < 0) z *= (1 - 0.18 * k * k);
-      else z += 0.03 * k * k;
-    }
-    const mx = x * HEAD_RX, my = y * HEAD_RY, mz = z * HEAD_RZ;
-    let d = 0;
-    const front = smooth01(0.02, 0.07, mz);
-    // Forehead.
-    d += 0.006 * gauss2(mx, my - 0.058, 0.034) * front;
-    // Brow ridge: horizontal band, front only, fading at the sides.
-    d += 0.0075 * smooth01(0.014, 0.024, my) * (1 - smooth01(0.036, 0.048, my)) * front * (1 - smooth01(0.055, 0.075, Math.abs(mx)));
-    // Nose bridge: front centre strip from between the brows to the tip.
-    const strip = 1 - smooth01(0.008, 0.016, Math.abs(mx));
-    d += 0.011 * strip * (1 - smooth01(0.028, 0.042, my)) * smooth01(-0.045, -0.028, my) * front;
-    // Nose tip mass.
-    d += 0.013 * gauss2(mx, my + 0.026, 0.0125) * front;
-    // Eye sockets: two shallow bowls.
-    for (const sx of [-1, 1]) d -= 0.009 * gauss2(mx - sx * 0.0365, my - 0.002, 0.0135) * front;
-    // Cheekbones.
-    for (const sx of [-1, 1]) d += 0.008 * gauss2(mx - sx * 0.058, my + 0.012, 0.016) * front;
-    // Jaw angle definition.
-    for (const sx of [-1, 1]) d += 0.0035 * gauss2(mx - sx * 0.050, my + 0.074, 0.013);
-    // Temples pull in slightly.
-    for (const sx of [-1, 1]) d -= 0.004 * gauss2(mx - sx * 0.070, my - 0.030, 0.015);
-    // Chin.
-    d += 0.007 * gauss2(mx, my + 0.103, 0.013) * front;
-    const len = Math.hypot(x, y, z) || 1;
-    p.setXYZ(i, mx + (x / len) * d, my + (y / len) * d, mz + (z / len) * d);
+// ---------------------------------------------------------------- keeper materials
+// Built from the game's own makeMats family so the keeper is the same
+// material world as the trees, rocks and species — toon + vertex colour +
+// rim, oilcloth weave on the coat — plus two honest standards: the wet
+// sheen on the coat's shoulders (roughness 0.32, the one gloss accent the
+// design allows: shoulders that have taken twenty years of sea spray) and
+// the polished bail where his thumb has brightened the brass.
+// OUTLINE PASS （描边）: the construction standard's clarity rule #1 —
+// an outline layer, one discipline across the whole figure. Inverted-
+// hull shells (BackSide, dark umber) sharing each hero mesh's geometry,
+// displaced along normals in the vertex shader with DISTANCE-SCALED
+// weight: w = 3.8 mm x clamp(dist / 5.6, 0.35, 2.4) — ~1.3 mm at face
+// distance (the face is never fattened), ~3.8 mm at full-figure read
+// distance, up to ~9 mm at far gameplay range so the figure separates
+// from trees and ground day and night. The lamp's light pool is a
+// separate system; both coexist — this layer is geometry, not light.
+// Excluded by material: the glass globe (km.warm), stitch/crack dash
+// materials, and the brim's cloned DoubleSide sheets (no volume).
+function makeOutlineMaterial() {
+  const m = new THREE.MeshBasicMaterial({ color: 0x2a1e14, side: THREE.BackSide });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uOutW = { value: 0.0038 };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uOutW;')
+      .replace('#include <begin_vertex>', [
+        '#include <begin_vertex>',
+        'vec4 oMv = modelViewMatrix * vec4(transformed, 1.0);',
+        'float oScale = clamp(-oMv.z / 5.6, 0.35, 2.4);',
+        'transformed += normal * uOutW * oScale;',
+      ].join('\n'));
+  };
+  m.customProgramCacheKey = () => 'keeper-outline';
+  return m;
+}
+
+function addKeeperOutline(root, km) {
+  const wanted = new Set([km.coat, km.toon, km.wet, km.head, km.rope, km.leather, km.brass, km.polishedBrass, km.soot]);
+  const mat = makeOutlineMaterial();
+  const meshes = [];
+  root.traverse((o) => { if (o.isMesh && wanted.has(o.material)) meshes.push(o); });
+  for (const mesh of meshes) {
+    const hull = new THREE.Mesh(mesh.geometry, mat);
+    hull.position.copy(mesh.position);
+    hull.rotation.copy(mesh.rotation);
+    hull.scale.copy(mesh.scale);
+    hull.userData.isOutline = true;
+    mesh.parent.add(hull);
   }
-  g.computeVertexNormals();
-  paintHead(g);
-  // RESCUE: equirectangular UVs from the sculpted direction — the same
-  // projection buildFaceTexture draws in, so the painted features land
-  // exactly on the sculpted sockets / nose / lips.
-  {
-    const uv = new Float32Array(p.count * 2);
-    for (let i = 0; i < p.count; i++) {
-      let dx = p.getX(i) / HEAD_RX, dy = p.getY(i) / HEAD_RY, dz = p.getZ(i) / HEAD_RZ;
-      const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
-      uv[i * 2] = 0.5 + Math.atan2(dx, dz) / (Math.PI * 2);
-      uv[i * 2 + 1] = 0.5 - Math.asin(Math.max(-1, Math.min(1, dy))) / Math.PI;
+}
+
+function makeKeeperMats(textures) {
+  const mats = makeMats(textures);
+  if (mats.coat && textures && textures.oilcloth) {
+    mats.coat.map = weatheredCoatMap(textures.oilcloth);
+    mats.coat.needsUpdate = true;
+  }
+  const head = new THREE.MeshToonMaterial({ map: buildFaceTexture(), gradientMap: GRADIENT });
+  head.defines = { USE_UV: '' };
+  head.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vFlashEmissive;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += diffuseColor.rgb * vFlashEmissive;');
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float flashMix;\nvarying float vFlashEmissive;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvFlashEmissive = flashMix;');
+  };
+  head.customProgramCacheKey = () => 'keeper-head';
+  const wet = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(PALETTE.oilcloth).multiplyScalar(0.82),
+    roughness: 0.42, metalness: 0.05,
+  });
+  withRim(wet, 0.35, 0.55);
+  const soot = new THREE.MeshStandardMaterial({ color: 0x17130f, roughness: 0.85, metalness: 0.1 });
+  const polishedBrass = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(PALETTE.brass).lerp(new THREE.Color(PALETTE.lampWarm), 0.3),
+    roughness: 0.22, metalness: 0.85,
+  });
+  withRim(polishedBrass, 0.35, 0.5);
+  return {
+    ...mats, head, wet, soot, polishedBrass,
+    flash: [mats.coat, mats.toon, mats.rope, mats.brass, head, wet, soot, polishedBrass],
+  };
+}
+
+// ---------------------------------------------------------------- head sculpt
+// The skull is a DISPLACEMENT FIELD over the base ellipsoid: signed
+// gaussian features at anatomical addresses. A feature moves because its
+// address or amplitude changes here — never by nudging one mesh against
+// another. Addresses are the design's feature map (brief §3): heavy brow
+// ridge, the old break's bump on the bridge, tip pushed on and a shade
+// LEFT, hollowed sockets under the ridge, cheekbones with a gaunt hollow
+// beneath, firm square jaw, chin that takes weather.
+function sculptHeadGeometry() {
+  const geo = new THREE.SphereGeometry(1, 64, 44);
+  const pos = geo.attributes.position;
+  const v = new THREE.Vector3();
+  const F = (cx, cy, s, amp) => [cx, cy, s, amp];
+  // LIKENESS PASS: every address below is re-derived from the sheet's
+  // measured feature map (LIKENESS-SPEC §2) in the new head's local
+  // frame — the round-2 field was composed for a smaller, rounder head
+  // and its features sat ~30 mm too high and too close together. Age is
+  // attacked GEOMETRY-FIRST this round: the brow ridge, sockets,
+  // sub-cheek hollows, nasolabial grooves and the two glabella furrows
+  // are sculpted, so the toon bands themselves draw the age lines
+  // instead of the paint having to fake them on a smooth ball.
+  const feats = [
+    // brow ridge: one heavy band across both brows, sitting just above
+    // the eyes (sheet: brow y +0.004, eyes -0.030) — the ridge is what
+    // the lids hood under. Amp up 0.0125 -> 0.0160: it must shade the
+    // sockets through the toon gradient, not merely exist.
+    F(0, 0.004, 0.058, 0.0160),
+    // glabella furrows: the two deep VERTICAL lines between the brows
+    // — on the sheet they are the strongest single age mark on the
+    // face. Two narrow grooves flanking the centreline.
+    F(0.0075, 0.006, 0.006, -0.0045), F(-0.0075, 0.006, 0.006, -0.0045),
+    // bridge: the nose's long slope from between the brows
+    F(0, -0.028, 0.016, 0.0090),
+    // the OLD BREAK: a distinct bump across the bridge, slightly high —
+    // the one asymmetry you can find with a fingertip (brief §3)
+    F(-0.001, -0.020, 0.010, 0.0065),
+    // nose tip: pushed on, centre nudged LEFT (his left, +X), at the
+    // measured address (sheet: tip y -0.095, nostril line -0.084).
+    F(0.0025, -0.095, 0.016, 0.0095),
+    // eye sockets: pressed in under the ridge at the measured eye
+    // address (±0.053, -0.030). Deepened -0.0135 -> -0.0170 — deep-set
+    // is a geometry fact before it is a paint fact.
+    F(0.053, -0.030, 0.017, -0.0170), F(-0.053, -0.030, 0.017, -0.0170),
+    // cheekbones: high and wide (the wind-burn sits on these)
+    F(0.082, -0.062, 0.020, 0.0095), F(-0.082, -0.062, 0.020, 0.0095),
+    // the hollow beneath them: lean years, not illness. Deepened
+    // -0.0075 -> -0.0105 and moved to the measured address.
+    F(0.068, -0.100, 0.018, -0.0105), F(-0.068, -0.100, 0.018, -0.0105),
+    // nasolabial grooves: SCULPTED this round (round 2 only painted
+    // them, and the toon bands washed the paint flat). Two beads of
+    // groove per side along the fold line nose-wing -> mouth corner.
+    F(0.026, -0.098, 0.008, -0.0042), F(-0.026, -0.098, 0.008, -0.0042),
+    F(0.032, -0.112, 0.008, -0.0036), F(-0.032, -0.112, 0.008, -0.0036),
+    // jaw angles: a square working jaw under the stubble, at the
+    // measured jaw address — kept wide (taper below is gentler now)
+    F(0.072, -0.150, 0.017, 0.0060), F(-0.072, -0.150, 0.017, 0.0060),
+    // temples: pressed — the skull narrows above the cheekbones
+    F(0.098, -0.020, 0.019, -0.0070), F(-0.098, -0.020, 0.019, -0.0070),
+    // chin: firm, takes weather; a shallow central cleft (the sheet's
+    // chin has a centre shadow, not a smooth dome)
+    F(0, -0.170, 0.017, 0.0070),
+    F(0, -0.180, 0.007, -0.0030),
+    // forehead: broad and calm
+    F(0, 0.075, 0.048, 0.0050),
+  ];
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const x = v.x * HEAD_RX, y = v.y * HEAD_RY, z = v.z * HEAD_RZ;
+    let nz = z;
+    if (z > 0) {
+      for (const [cx, cy, s, amp] of feats) nz += amp * gauss2(x - cx, y - cy, s);
     }
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    let nx = x, ny = y;
+    // Long rectangular face: the jaw tapers only a little — the sheet's
+    // jaw is nearly as wide as its cheekbones (taper 0.085 -> 0.060);
+    // the back of the skull rounds away harder (0.16). The underside
+    // lift fades at the front so the chin keeps its depth (the measured
+    // crown-to-chin is the proportion that matters). Lift 0.021 ->
+    // 0.024, in step with RY 0.188, so the built head measures the
+    // specced 0.361 m.
+    if (y < 0) {
+      const k = -y / HEAD_RY;
+      nx = x * (1 - 0.060 * k * k);
+      ny = y + 0.024 * k * k * (1 - 0.85 * gauss2(x, z - 0.055, 0.036));
+    }
+    if (z < 0) nz = z * (1 - 0.16 * Math.min(1, Math.abs(x) / HEAD_RX));
+    pos.setXYZ(i, nx, ny, nz);
+  }
+  geo.computeVertexNormals();
+  // Equirectangular UVs from the same projection buildFaceTexture paints
+  // in: the painted brow lands on the sculpted ridge BY CONSTRUCTION.
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const dx = v.x / HEAD_RX, dy = v.y / HEAD_RY, dz = v.z / HEAD_RZ;
+    const l = Math.hypot(dx, dy, dz) || 1;
+    uv[i * 2] = 0.5 + Math.atan2(dx / l, dz / l) / (Math.PI * 2);
+    uv[i * 2 + 1] = 0.5 - Math.asin(Math.max(-1, Math.min(1, dy / l))) / Math.PI;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return geo;
+}
+
+// Nose / lips / ears as ellipsoid volumes seated on the sculpted surface
+// (seats computed from headSurfaceZ + the sculpt field, never eyeballed).
+function buildFace(km) {
+  const g = new THREE.Group();
+  const skin = PALETTE.skin;
+  // Nose: tip volume (centre a shade LEFT, matching the sculpt + texture)
+  // and the two wings, at the LIKENESS-SPEC §2 addresses (tip -0.095,
+  // nostril line -0.084, wing span 0.062). The tip stays a merged volume
+  // on the sculpt's slope — a nose with a broken bridge and wings, not
+  // a ball on a stalk — but it is bigger than round 2's, because the
+  // sheet's nose is a long, strong working nose, not a button.
+  const tipZ = headSurfaceZ(0.0025, -0.095) + 0.0095;
+  const tip = ellipsoid(0.0105, 0.0080, 0.0060, 18, 12);
+  tip.translate(0.0025, -0.0955, tipZ - 0.0022);
+  const parts = [colourise(tip, skin)];
+  for (const sx of [-1, 1]) {
+    const wx = 0.0025 + sx * 0.0165, wy = -0.088;
+    const wing = ellipsoid(0.0075, 0.0060, 0.0065, 12, 10);
+    wing.translate(wx, wy, headSurfaceZ(wx, wy) + 0.001);
+    parts.push(colourise(wing, shade(skin, PALETTE.hatBrown, 0.16)));
+  }
+  // Lips: thin upper + lower lobes hugging the surface at the measured
+  // mouth (y -0.128, width 0.080 — the sheet's mouth is WIDE and stern;
+  // round 2's 0.032-wide mouth belonged to the young port). The texture
+  // paints the downturned mouth line between them.
+  const lip = (cx, cy, rx, ry, rz, hex) => {
+    const e = ellipsoid(rx, ry, rz, 16, 10);
+    e.translate(cx, cy, headSurfaceZ(cx, cy) - 0.0028);
+    parts.push(colourise(e, hex));
+  };
+  lip(0, -0.1245, 0.0380, 0.0032, 0.0038, shade(skin, PALETTE.rustLining, 0.40));
+  lip(0, -0.1325, 0.0320, 0.0038, 0.0040, shade(skin, PALETTE.rustLining, 0.34));
+  const faceMesh = new THREE.Mesh(mergeGeos(parts), km.toon);
+  g.add(faceMesh);
+  // Ears: flattened ellipsoids at the skull sides — the sheet's ears
+  // are sizeable and sit at eye level, proud of the hair. Bigger and
+  // lower than round 2's.
+  for (const sx of [-1, 1]) {
+    const ear = ellipsoid(0.0130, 0.0340, 0.0200, 14, 12);
+    ear.translate(sx * (HEAD_RX + 0.001), -0.045, 0.002);
+    const m = new THREE.Mesh(colourise(ear, skin), km.toon);
+    g.add(m);
   }
   return g;
 }
 
-// Per-vertex skin zoning (record: cheeks/nose warm, sockets shaded, jaw
-// shadow, stubble zone deeper) over PALETTE.skin with a fine jitter.
-function paintHead(geo) {
-  const p = geo.attributes.position;
-  const arr = new Float32Array(p.count * 3);
-  const base = new THREE.Color(PALETTE.skin);
-  const warm = new THREE.Color(shade(PALETTE.skin, 0xcf8f66, 0.45));
-  const inkC = new THREE.Color(0x1e2a30);
-  const stubC = new THREE.Color(shade(PALETTE.skin, 0x6a5138, 0.5));
-  const rng = mulberry(11);
-  const tmp = new THREE.Color();
-  for (let i = 0; i < p.count; i++) {
-    const mx = p.getX(i), my = p.getY(i), mz = p.getZ(i);
-    tmp.copy(base);
-    if (mz > 0) {
-      const wArm = Math.max(
-        gauss2(mx, my + 0.026, 0.020),
-        gauss2(mx - 0.045, my + 0.018, 0.024),
-        gauss2(mx + 0.045, my + 0.018, 0.024));
-      tmp.lerp(warm, 0.38 * wArm * smooth01(0.0, 0.04, mz));
-    }
-    for (const sx of [-1, 1]) tmp.lerp(inkC, 0.16 * gauss2(mx - sx * 0.0365, my - 0.002, 0.014));
-    if (my < -0.07) tmp.lerp(inkC, 0.13 * smooth01(-0.07, -0.115, my) * (1 - smooth01(0.02, 0.06, mz)));
-    tmp.lerp(stubC, 0.20 * gauss2(mx, my + 0.072, 0.030) * smooth01(0.03, 0.07, mz));
-    const m = 1 + (rng() * 2 - 1) * 0.02;
-    arr[i * 3] = Math.min(1, tmp.r * m);
-    arr[i * 3 + 1] = Math.min(1, tmp.g * m);
-    arr[i * 3 + 2] = Math.min(1, tmp.b * m);
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return geo;
-}
-
-// Face geometry after the RESCUE: eyes, brows, nostrils and lip colour
-// live in the painted face texture (buildFaceTexture); geometry keeps
-// only what must have real volume — ears, nose tip + wings, volume lips
-// (the texture's lip paint aligns with them by the same projection).
-function buildFace(km) {
-  const grp = new THREE.Group();
-  const skinParts = [], lipParts = [];
-  const skinTone = PALETTE.skin;
-  const skinWarm = shade(PALETTE.skin, 0xcf8f66, 0.3);
-  const skinDark = shade(PALETTE.skin, 0x1e2a30, 0.30);
-  const lipHex = shade(PALETTE.skin, PALETTE.rustLining, 0.42);
-  const lipDark = shade(PALETTE.skin, PALETTE.rustLining, 0.62);
-  for (const sx of [-1, 1]) {
-    // Ear: midline on the eye line, ~56 mm tall (record).
-    skinParts.push(colourise(ellipsoid(0.0105, 0.027, 0.0165), skinTone, 0.02, 28).translate(sx * (HEAD_RX - 0.001), -0.004, 0));
-    skinParts.push(colourise(ellipsoid(0.0055, 0.016, 0.007), skinDark, 0, 29).translate(sx * (HEAD_RX + 0.0035), -0.004, 0.004));
-  }
-  // Nose: tip + wings (bridge sculpted in the field; nostrils, side
-  // shading and the sub-nose shadow are painted in the texture).
-  const nzS = headSurfaceZ(0, -0.0275);
-  skinParts.push(colourise(ellipsoid(0.0090, 0.0078, 0.008), skinWarm, 0.02, 30).translate(0, -0.0275, nzS + 0.0055));
-  for (const sx of [-1, 1]) {
-    skinParts.push(colourise(ellipsoid(0.0062, 0.0072, 0.0062), skinWarm, 0.02, 31).translate(sx * 0.0098, -0.0325, headSurfaceZ(sx * 0.0098, -0.0325) + 0.005));
-  }
-  // Lips: cupid-bow upper (two lobes) + lip line + full lower lip.
-  const mzS = headSurfaceZ(0, -0.0585);
-  for (const sx of [-1, 1]) {
-    const lobe = colourise(ellipsoid(0.0092, 0.0034, 0.0036), lipHex, 0.02, 34);
-    lobe.rotateZ(sx * 0.18);
-    lobe.translate(sx * 0.0078, -0.0562, mzS + 0.0005);
-    lipParts.push(lobe);
-  }
-  lipParts.push(colourise(ellipsoid(0.0168, 0.0016, 0.0032), lipDark, 0, 35).translate(0, -0.0598, mzS + 0.0005));
-  lipParts.push(colourise(ellipsoid(0.0132, 0.0046, 0.0042), lipHex, 0.02, 36).translate(0, -0.0642, headSurfaceZ(0, -0.0642) + 0.0005));
-  grp.add(new THREE.Mesh(mergeGeos(skinParts), km.skin));
-  grp.add(new THREE.Mesh(mergeGeos(lipParts), km.lip));
-  return grp;
-}
-
-// Hairline height (head-local metres) by azimuth: 0 = front, ±π = back.
-// Record control points ported: front high forehead, temples recede,
-// sides close above the ears, back closes low at the nape.
-function hairlineY(az) {
-  let t = 0.011 + 0.032 * Math.cos(az) + 0.005 * Math.cos(2 * az);
-  const temple = Math.exp(-(((Math.abs(az) - 1.15) ** 2) / (2 * 0.35 * 0.35)));
-  t += 0.016 * temple;
-  return t;
-}
-
-// Hair: shaped cap shell + ~230 strand clusters with a side part
-// (record: cap volume + clusters flowing off the part; no hat).
+// ---------------------------------------------------------------- hair + hat
+// Hair is mostly a silhouette duty: the hat owns the crown. What shows is
+// the fall at the sides and back below the brim, the sideburns, and the
+// grey at the temples (brief §1: 两鬓与下巴中央重 — the grey is a
+// feature, painted per-vertex on the shell).
 function buildHairGeo() {
-  const parts = [];
-  const cap = new THREE.SphereGeometry(1, 36, 20, 0, Math.PI * 2, 0, Math.PI * 0.62);
-  const p = cap.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    const theta = Math.acos(Math.min(1, Math.max(-1, y)));
-    const az = Math.atan2(x, z);
-    let nx = x * HEAD_RX * 1.065, ny = y * HEAD_RY * 1.058, nz = z * HEAD_RZ * 1.065;
-    const rim = smooth01(0.80, 1.30, theta);
-    if (rim > 0) {
-      ny = ny + (hairlineY(az) - ny) * rim;
-      // RESCUE: the rim fold stacks several rings at one height; at the
-      // tighter 1.065 fit its seams showed the sculpted forehead (+6 mm)
-      // through. Push the fold band radially out so it stays a shell.
-      const push = 1 + 0.07 * rim;
-      nx *= push; nz *= push;
+  // Parametric shell whose rim depth depends on azimuth: a plain sphere
+  // cap hangs to one depth all round and VEILS THE FACE (first
+  // inspection frame: it covered the eyes entirely). The rim follows a
+  // hairline instead — high at the front (0.34π from the pole), mid at
+  // the sides (0.50π), low at the back (0.64π).
+  const SEGS = 40, RINGS = 10;
+  const verts = [], cols = [], uvs = [], idx = [];
+  const base = new THREE.Color(HAIR_HEX);
+  const grey = new THREE.Color(HAIR_GREY);
+  const rimPhi = (az) => {
+    const back = Math.max(0, -Math.cos(az)); // az = π at the back
+    const side = Math.abs(Math.sin(az));
+    // Likeness pass: the sheet's hair falls LONG at the sides — grey
+    // shaggy masses in front of the ears reaching toward the jaw
+    // (side rim 0.50π -> 0.70π), and nearly as long at the back
+    // (0.64π -> 0.72π). The front hairline stays high (0.36π).
+    return Math.PI * (0.36 + 0.34 * side * side + 0.36 * back * back);
+  };
+  for (let s = 0; s <= SEGS; s++) {
+    const az = (s / SEGS) * Math.PI * 2;
+    const rim = rimPhi(az);
+    for (let r = 0; r <= RINGS; r++) {
+      const phi = rim * (r / RINGS);
+      verts.push(
+        Math.sin(az) * Math.sin(phi) * HEAD_RX * 1.035,
+        Math.cos(phi) * HEAD_RY * 1.035,
+        Math.cos(az) * Math.sin(phi) * HEAD_RZ * 1.035);
+      uvs.push(s / SEGS, r / RINGS);
+      // Grey at the temples: azimuth near ±1.15 rad, low on the shell.
+      // Likeness pass: the sheet's side hair is MORE grey than dark —
+      // the lerp ceiling rises 0.6 -> 0.8 and the grey field widens.
+      const temple = gauss2(Math.abs(az) - 1.15, 0, 0.42) * smooth01(0.45, 0.95, r / RINGS);
+      const c = base.clone().lerp(grey, Math.min(0.8, temple * 1.05));
+      cols.push(c.r, c.g, c.b);
     }
-    p.setXYZ(i, nx, ny, nz);
   }
+  for (let s = 0; s < SEGS; s++) for (let r = 0; r < RINGS; r++) {
+    const a = s * (RINGS + 1) + r, b = a + RINGS + 1;
+    idx.push(a, a + 1, b, b, a + 1, b + 1);
+  }
+  const cap = new THREE.BufferGeometry();
+  cap.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts), 3));
+  cap.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols), 3));
+  cap.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+  cap.setIndex(idx);
   cap.computeVertexNormals();
-  parts.push(colourise(cap, HAIR_HEX, 0.03, 41));
-  // Strand clusters: deterministic scatter over the cap, flow by region.
-  // RESCUE: each strand's flow direction is projected onto the cap's
-  // tangent plane (plus a small normal lift), so clusters lie along the
-  // surface following the style instead of spiking straight out of the
-  // shell (the "black bowl of sticks" defect). A slot over the side part
-  // stays empty so the part reads as a real parting; ~28% of strands use
-  // a warm mid-tone so the mass is not one flat black.
-  const rng = mulberry(20240);
-  const up = new THREE.Vector3(0, 1, 0);
-  const HAIR_LIGHT = shade(HAIR_HEX, 0x6a4a2c, 0.38);
-  const clusters = [];
-  for (let i = 0; i < 340; i++) {
-    const az = (rng() * 2 - 1) * Math.PI;
-    const th = 0.18 + rng() * 1.05;
-    const px = Math.sin(th) * Math.sin(az) * HEAD_RX * 1.068;
-    const py = Math.cos(th) * HEAD_RY * 1.060;
-    const pz = Math.sin(th) * Math.cos(az) * HEAD_RZ * 1.068;
-    if (py < hairlineY(az) + 0.004) continue;
-    if (th < 0.95 && Math.abs(px - 0.016) < 0.0035) continue; // the parting slot
-    const sideSign = px >= 0.016 ? 1 : -1; // side part at x = +0.016
-    const frontness = Math.cos(az);
-    let flow;
-    if (th < 0.85) flow = new THREE.Vector3(sideSign * 0.80, -0.22, -0.52);              // crown: off the part, back-down
-    else if (frontness > 0.45) flow = new THREE.Vector3(sideSign * 0.28, 0.30, -0.88);   // front: swept up-back
-    else if (frontness < -0.45) flow = new THREE.Vector3(sideSign * 0.15, -0.95, -0.28); // back: falls down
-    else flow = new THREE.Vector3(sideSign * 0.32, -0.92, -0.16);                       // sides: tight down
-    flow.x += (rng() * 2 - 1) * 0.07;
-    flow.y += (rng() * 2 - 1) * 0.05;
-    flow.z += (rng() * 2 - 1) * 0.07;
-    const n = new THREE.Vector3(px / (HEAD_RX * HEAD_RX), py / (HEAD_RY * HEAD_RY), pz / (HEAD_RZ * HEAD_RZ)).normalize();
-    const tan = flow.clone().addScaledVector(n, -flow.dot(n));
-    if (tan.lengthSq() < 1e-4) tan.copy(flow);
-    const dir = tan.normalize().addScaledVector(n, 0.38).normalize();
-    const len = 0.016 + rng() * 0.020 + (frontness < -0.45 ? 0.006 : 0);
-    const geo = new THREE.CylinderGeometry(0.0012, 0.0026, len, 4);
-    geo.translate(0, len / 2, 0);
-    geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir));
-    geo.translate(px, py, pz);
-    clusters.push([geo, rng() < 0.28 ? HAIR_LIGHT : HAIR_HEX]);
-  }
-  // Hairline row: extra short clusters along the front/side rim so the
-  // cap edge never reads as one hard line.
-  for (let i = 0; i < 44; i++) {
-    const az = (rng() * 2 - 1) * 1.9;
-    const th = 1.02 + rng() * 0.30;
-    const px = Math.sin(th) * Math.sin(az) * HEAD_RX * 1.070;
-    const py = Math.cos(th) * HEAD_RY * 1.062;
-    const pz = Math.sin(th) * Math.cos(az) * HEAD_RZ * 1.070;
-    if (py < hairlineY(az) - 0.002) continue;
-    const sideSign = px >= 0.016 ? 1 : -1;
-    const frontness = Math.cos(az);
-    const flow = frontness > 0.45
-      ? new THREE.Vector3(sideSign * 0.22, 0.05, -0.92)
-      : new THREE.Vector3(sideSign * 0.30, -0.90, -0.20);
-    flow.x += (rng() * 2 - 1) * 0.07;
-    const n = new THREE.Vector3(px / (HEAD_RX * HEAD_RX), py / (HEAD_RY * HEAD_RY), pz / (HEAD_RZ * HEAD_RZ)).normalize();
-    const tan = flow.clone().addScaledVector(n, -flow.dot(n));
-    if (tan.lengthSq() < 1e-4) tan.copy(flow);
-    const dir = tan.normalize().addScaledVector(n, 0.38).normalize();
-    const len = 0.012 + rng() * 0.009;
-    const geo = new THREE.CylinderGeometry(0.0012, 0.0025, len, 4);
-    geo.translate(0, len / 2, 0);
-    geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir));
-    geo.translate(px, py, pz);
-    clusters.push([geo, HAIR_HEX]);
-  }
-  // Sideburns: short tight clusters in front of the ears.
+  const parts = [cap];
+  // Sideburns: falls in front of the ears, grey-flecked like the
+  // temples. Likeness pass: longer and heavier (the sheet's sideburn
+  // mass reaches halfway down the cheek).
   for (const sx of [-1, 1]) {
-    for (let i = 0; i < 6; i++) {
-      const len = 0.016 + rng() * 0.008;
-      const geo = new THREE.CylinderGeometry(0.0015, 0.0030, len, 4);
-      geo.translate(0, len / 2, 0);
-      const dir = new THREE.Vector3(sx * 0.10, -1, 0.12).normalize();
-      geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir));
-      geo.translate(sx * (HEAD_RX * 1.03), 0.016 - i * 0.0022, 0.030 - i * 0.0012);
-      clusters.push([geo, HAIR_HEX]);
-    }
+    const sb = ellipsoid(0.0080, 0.034, 0.0140, 10, 10);
+    sb.translate(sx * (HEAD_RX + 0.0015), -0.050, 0.012);
+    parts.push(colourise(sb, shade(HAIR_HEX, HAIR_GREY, 0.45)));
   }
-  for (const [c, hex] of clusters) parts.push(colourise(c, hex, 0.04, 43));
-  // Frontal patch: a thin shell strip over the centre of the rim fold
-  // (az ±0.55, theta 0.98..1.36). Even pushed out, the fold's deepest
-  // seam at the centre hairline showed a sliver of sculpted forehead;
-  // the patch covers it, its lower edge hidden under the hairline row.
-  {
-    const patch = new THREE.SphereGeometry(1, 16, 5, Math.PI / 2 - 0.65, 1.30, 0.98, 0.38);
-    const pp = patch.attributes.position;
-    for (let i = 0; i < pp.count; i++) {
-      pp.setXYZ(i, pp.getX(i) * HEAD_RX * 1.075, pp.getY(i) * HEAD_RY * 1.068, pp.getZ(i) * HEAD_RZ * 1.075);
-    }
-    patch.computeVertexNormals();
-    parts.push(colourise(patch, HAIR_HEX, 0.03, 44));
+  // Nape fall: a short uneven fringe under the brim at the back.
+  const rng = mulberry(23);
+  for (let i = 0; i < 34; i++) {
+    const a = Math.PI + (rng() - 0.5) * 1.7; // around the back
+    const rr = 1.0 + rng() * 0.012;
+    const cx = Math.sin(a) * HEAD_RX * 1.03 * rr, cz = Math.cos(a) * HEAD_RZ * 1.03 * rr;
+    const len = 0.020 + rng() * 0.016;
+    const strand = ellipsoid(0.0038, len / 2, 0.0038, 6, 8);
+    strand.translate(cx, -HEAD_RY * 0.52 - len * 0.28, cz);
+    parts.push(colourise(strand, HAIR_HEX, 0.06, 23));
   }
   return mergeGeos(parts);
 }
 
-// Neck lathe (throat-true radii) — trapezius slopes and the Adam's apple
-// are separate pieces added in createKeeper.
-function buildNeckGeo() {
-  const pts = [
-    new THREE.Vector2(0.038, 0.00),
-    new THREE.Vector2(0.041, 0.05),
-    new THREE.Vector2(0.044, 0.10),
-    new THREE.Vector2(0.047, 0.15),
-    new THREE.Vector2(0.062, 0.20),
-  ];
-  const g = new THREE.LatheGeometry(pts, 20);
-  g.translate(0, 1.40, 0);
-  g.computeVertexNormals();
-  return colourise(g, PALETTE.skin, 0.02, 51);
-}
-
-// RESCUE: the tee opening as a true V panel — point at the zipper top
-// (y 1.430), widening to the collar (y 1.510) — with vertex-colour inner
-// shadow along both slanted edges and under the collar, so it reads as
-// an opening with depth. The old lathe sector was a straight-edged
-// rectangle that read as a sticker pasted on the chest. The panel lies
-// on the jacket's front surface (same profile table as buildTorso).
-function buildTeeVPanel() {
-  const prof = [[0.94, 0.148], [0.98, 0.152], [1.06, 0.146], [1.16, 0.136], [1.26, 0.142], [1.36, 0.156], [1.44, 0.154], [1.50, 0.136], [1.545, 0.058]];
-  const rAt = (y) => {
-    for (let i = 0; i < prof.length - 1; i++) {
-      const [y0, r0] = prof[i], [y1, r1] = prof[i + 1];
-      if (y >= y0 && y <= y1) return r0 + (r1 - r0) * ((y - y0) / (y1 - y0));
+// The hat (brief §4, silhouette anchor #1): broad brim drooping all
+// round and lower at the front, leather band with a small brass buckle,
+// and the stitched crack — a split in the brim's edge closed with pale
+// stitches, never repaired properly because it never leaked there.
+// (Placed on the brim edge that reads image-left in the approved front
+// sheet, as drawn there.)
+function buildHat(km) {
+  const g = new THREE.Group();
+  // STYLE PASS: the palette brown is a clean new-leather primary; the
+  // sheet's hat is greyed, sun-faded umber. Muted locally toward grey.
+  const hatCol = shade(PALETTE.hatBrown, 0x6f6a5e, 0.16);
+  // Crown: a soft dome seated low on the skull. Likeness pass: with
+  // the measured head (RY 0.188) the crown's Y scale goes to 1.00 so
+  // the hat stack measures the sheet's: brim plane at head-local
+  // +0.090 (hat group offset in createKeeper), crown top at +0.261 —
+  // a tall battered dome with air in it, not a pith helmet.
+  const crown = new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.40);
+  crown.scale(HEAD_RX * 1.30, HEAD_RY * 1.07, HEAD_RZ * 1.24); // Y 1.07: the built stack measures the sheet's 1.861 m total (verify-design). X/Z widened after overlay pass 1: the drawn dome is broader than the skull it sits on
+  crown.translate(0, 0.006, 0);
+  const crownMesh = new THREE.Mesh(colourise(crown, hatCol, 0.065, 31), km.toon);
+  g.add(crownMesh);
+  // Brim: a ring surface, drooping with radius and extra at the front.
+  // Likeness pass: R1 0.222 -> 0.296 — the sheet's brim measures
+  // 0.593 m wide, nearly shoulder width; it is silhouette anchor #1.
+  // Overlay pass 3: the drawn brim is a THICK slab whose side tips
+  // curl ~0.09 m below the crown base — R1 -> 0.318, droop slope
+  // 0.16 -> 0.30, a side-curl term added, plus an underside ring
+  // (0.034 lower, 4% smaller, dark) and a rim tube on the edge curve
+  // so the slab's thickness reads in the silhouette.
+  {
+    const RINGS = 6, SEGS = 48, R0 = 0.128, R1 = 0.300;
+    const droopAt = (rad, th) => {
+      const t = (rad - R0) / (R1 - R0);
+      const front = Math.max(0, Math.cos(th)); // th=0 at +Z (front)
+      const back = Math.max(0, -Math.cos(th));
+      const ripple = Math.sin(th * 3 + 1.3) * 0.0035 * t;
+      // Overlay pass 4 (row-width profile, measured): the drawn brim's
+      // SIDES CURL UP (mass at 0.06-0.12 of height, 0.58 m wide) while
+      // the front dips — pass 3's side-droop law was inverted. R1 back
+      // to the measured 0.300 (0.318 overshot the width).
+      return -0.004 - (rad - R0) * 0.10 - front * 0.030 * t - back * 0.012 * t
+        + Math.abs(Math.sin(th)) * 0.080 * t + ripple;
+    };
+    const brimGeo = (scaleR) => {
+      const verts = [], idx = [];
+      for (let r = 0; r <= RINGS; r++) {
+        const rad = (R0 + (R1 - R0) * (r / RINGS)) * scaleR;
+        for (let s = 0; s <= SEGS; s++) {
+          const th = (s / SEGS) * Math.PI * 2;
+          verts.push(Math.sin(th) * rad, droopAt(rad, th), Math.cos(th) * rad * 1.05);
+        }
+      }
+      for (let r = 0; r < RINGS; r++) for (let s = 0; s < SEGS; s++) {
+        const a = r * (SEGS + 1) + s, b = a + SEGS + 1;
+        idx.push(a, b, a + 1, b, b + 1, a + 1);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts), 3));
+      geo.setIndex(idx);
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const brimMat = km.toon.clone();
+    brimMat.side = THREE.DoubleSide;
+    const brim = new THREE.Mesh(colourise(brimGeo(1), hatCol, 0.065, 37), brimMat);
+    brim.position.y = 0.030;
+    g.add(brim);
+    // Underside: the shadowed slab under the brim.
+    const underMat = km.toon.clone();
+    underMat.side = THREE.DoubleSide;
+    const under = new THREE.Mesh(
+      colourise(brimGeo(0.96), shade(hatCol, 0x000000, 0.30), 0.03, 43), underMat);
+    under.position.y = 0.030 - 0.040;
+    g.add(under);
+    // Rim tube: the rolled edge that gives the slab its thickness.
+    const edgePts = [];
+    for (let s = 0; s < SEGS; s++) {
+      const th = (s / SEGS) * Math.PI * 2;
+      edgePts.push(new THREE.Vector3(
+        Math.sin(th) * R1, 0.030 + droopAt(R1, th) - 0.015, Math.cos(th) * R1 * 1.05));
     }
-    return 0.1;
-  };
-  const NX = 10, NY = 12;
-  const pos = [], col = [], uvA = [], idx = [];
-  const base = new THREE.Color(OFFWHITE);
-  const shadow = new THREE.Color(shade(OFFWHITE, 0x1e2a30, 0.52));
-  const tmp = new THREE.Color();
-  for (let j = 0; j <= NY; j++) {
-    const t = j / NY;                    // 0 = V point (bottom), 1 = collar (top)
-    const y = 1.430 + t * 0.080;
-    const halfW = 0.0035 + (0.0465 - 0.0035) * Math.pow(t, 0.85);
-    const r = rAt(y);
-    for (let i = 0; i <= NX; i++) {
-      const s = i / NX;
-      const x = (s * 2 - 1) * halfW;
-      const z = 0.74 * r * Math.sqrt(Math.max(0.02, 1 - (x / r) ** 2)) + 0.0012;
-      pos.push(x, y, z);
-      const edge = Math.min(s, 1 - s) * 2 * halfW;   // metres to nearest slanted edge
-      let k = 0;
-      if (edge < 0.007) k = Math.max(k, 0.85 * (1 - edge / 0.007));
-      if (t > 0.85) k = Math.max(k, 0.55 * (t - 0.85) / 0.15);
-      tmp.copy(base).lerp(shadow, k);
-      col.push(tmp.r, tmp.g, tmp.b);
-      uvA.push(s, t);
+    const rim = new THREE.Mesh(
+      colourise(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(edgePts, true), 72, 0.020, 7, true),
+        shade(hatCol, 0x000000, 0.12), 0.03, 47), km.toon);
+    g.add(rim);
+    // The crack + its stitches, at the -X brim edge (radii re-based
+    // on the wider brim: crack near the edge at r 0.252).
+    const crackDir = new THREE.Vector2(-0.94, 0.34).normalize(); // (x, z)
+    // Surface height at radius rr on the crack azimuth (th has
+    // sin = crackDir.x, cos = crackDir.y): same droop law as the brim.
+    const brimY = (rr) => 0.030 + droopAt(rr, Math.atan2(crackDir.x, crackDir.y));
+    const crack = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.0016, 0.004),
+      new THREE.MeshToonMaterial({ color: shade(hatCol, 0x000000, 0.45), gradientMap: GRADIENT }));
+    crack.position.set(crackDir.x * 0.252, brimY(0.252) + 0.0008, crackDir.y * 0.252 * 1.05);
+    crack.rotation.y = Math.atan2(crackDir.x, crackDir.y) + Math.PI / 2;
+    g.add(crack);
+    for (let i = 0; i < 4; i++) {
+      const rr = 0.232 + i * 0.0145;
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.0032, 0.0018, 0.011),
+        new THREE.MeshToonMaterial({ color: PALETTE.sand, gradientMap: GRADIENT }));
+      dash.position.set(crackDir.x * rr, brimY(rr) + 0.0016, crackDir.y * rr * 1.05);
+      dash.rotation.y = Math.atan2(crackDir.x, crackDir.y);
+      g.add(dash);
     }
   }
-  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
-    const a = j * (NX + 1) + i, b = a + NX + 1;
-    idx.push(a, a + 1, b, a + 1, b + 1, b);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvA, 2));
-  g.setIndex(idx);
-  g.computeVertexNormals();
+  // Band + brass buckle at the front (band radius follows the crown).
+  const band = new THREE.Mesh(
+    colourise(new THREE.CylinderGeometry(0.1335, 0.1385, 0.034, 24, 1, true).scale(1, 1, 1.10).translate(0, 0.038, 0),
+      shade(hatCol, 0x000000, 0.28)), km.toon);
+  g.add(band);
+  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.019, 0.014, 0.0035), km.brass);
+  buckle.position.set(0, 0.038, HEAD_RZ * 1.10 + 0.008);
+  g.add(buckle);
+  const buckleHole = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.007, 0.004),
+    new THREE.MeshToonMaterial({ color: shade(hatCol, 0x000000, 0.28), gradientMap: GRADIENT }));
+  buckleHole.position.set(0, 0.038, HEAD_RZ * 1.10 + 0.0085);
+  g.add(buckleHole);
   return g;
 }
 
-// Torso: fitted outdoor jacket (lathe, waist in, ribbed hem + collar,
-// draped hood, 13-segment zipper + metal pull, two side zip pockets)
-// over a white tee (neck ring + front V panel). Record outfit, verbatim
-// structure; slate / off-white from the record's named palette.
-function buildTorso(km) {
-  const grp = new THREE.Group();
-  const prof = [[0.94, 0.148], [0.98, 0.152], [1.06, 0.146], [1.16, 0.136], [1.26, 0.142], [1.36, 0.156], [1.44, 0.154], [1.50, 0.136], [1.545, 0.058]];
-  const frontZ = (y) => {
-    for (let i = 0; i < prof.length - 1; i++) {
-      const [y0, r0] = prof[i], [y1, r1] = prof[i + 1];
-      if (y >= y0 && y <= y1) return (r0 + (r1 - r0) * ((y - y0) / (y1 - y0))) * 0.74;
+// ---------------------------------------------------------------- coat & body
+// The coat is the body's silhouette (brief §2/§4): a heavy oiled-canvas
+// bell — high collar with the rust lining ONLY inside it, a row of brass
+// buttons down the placket, shoulders carrying the wet sheen, and the
+// skirt flaring past the knees, salt-stiffened at the hem, opening at the
+// back vent onto the rust lining. The torso and skirt are lathes with the
+// game's 0.78 depth squash; the skirt rides the rig's skirt pivot so the
+// existing spring in poseKeeper swings real cloth now.
+// Coat vertex tint: km.coat multiplies its oilcloth weave texture by
+// the vertex colour, and the texture's base IS the palette oilcloth —
+// so the tint is white and the texture carries the colour at full
+// value. (A mid-grey tint here measured ~2.5x too dark: the coat read
+// black in daylight frames.)
+const COAT_TINT = () => 0xffffff;
+
+function latheFromProfile(profile, mat, squashZ = 0.78, paint = null, phiStart = 0, phiLength = Math.PI * 2) {
+  const pts = profile.map(([y, r]) => new THREE.Vector2(Math.max(0.001, r), y));
+  const g = new THREE.LatheGeometry(pts, 30, phiStart, phiLength);
+  g.scale(1, 1, squashZ);
+  if (paint) {
+    const pos = g.attributes.position;
+    const col = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      paint(pos.getX(i), pos.getY(i), pos.getZ(i), c);
+      col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
     }
-    return 0.1;
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  } else {
+    colourise(g, 0xffffff);
+  }
+  return new THREE.Mesh(g, mat);
+}
+
+function buildNeckAndTorso(km) {
+  const g = new THREE.Group();
+  // Neck: a working neck, mostly swallowed by the collar.
+  const neck = new THREE.Mesh(
+    colourise(new THREE.LatheGeometry([
+      new THREE.Vector2(0.052, 1.355), new THREE.Vector2(0.058, 1.42),
+      new THREE.Vector2(0.054, 1.48), new THREE.Vector2(0.047, 1.545),
+    ], 20), PALETTE.skin), km.toon);
+  g.add(neck);
+  // Trapezius slope into the shoulders (moved out/down with the
+  // measured shoulder line: joints ±0.225 at 1.40).
+  for (const sx of [-1, 1]) {
+    const trap = ellipsoid(0.105, 0.052, 0.075);
+    trap.translate(sx * 0.150, 1.415, -0.004);
+    g.add(new THREE.Mesh(colourise(trap, COAT_TINT()), km.coat));
+  }
+  // Torso bell (waist -> collar base). The wet shell covers the top band.
+  // LIKENESS PASS: the profile is the sheet's measured coat (waist
+  // r 0.227 @1.00 m, chest r 0.230, no pinch — a bell that only widens
+  // downward into the skirt), on the broader frame. Round 2's +11%
+  // tube (max r 0.205) was still 20% under the drawn coat.
+  const torsoProfile = [
+    [0.94, 0.227], [1.00, 0.226], [1.08, 0.230], [1.16, 0.234],
+    [1.26, 0.240], [1.34, 0.234], [1.42, 0.182], [1.485, 0.128],
+  ];
+  // STYLE PASS (design sheet is the style authority): the torso's
+  // vertex paint carries the weathering the flat toon cannot — broken
+  // tone (3 cm hash noise, ±8%), grime settling toward the waist, and
+  // a faint overall muting so the coat reads as the sheet's desaturated
+  // oilcloth, not a clean primary. The canvas coat map gets the same
+  // treatment in makeKeeperMats (blotch layer).
+  const torsoPaint = (x, y, z, c) => {
+    const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
+    const n = h - Math.floor(h);
+    let v = 0.93 + 0.11 * n;
+    if (y < 1.06) v *= 0.90 + 0.10 * ((y - 0.94) / 0.12); // grime at the waist
+    c.setRGB(v * 0.985, v * 0.995, v * 0.965);
   };
-  const jg = new THREE.LatheGeometry(prof.map(([y, r]) => new THREE.Vector2(r, y)), 28);
-  jg.scale(1, 1, 0.74);
-  jg.computeVertexNormals();
-  const slateParts = [colourise(jg, SLATE, 0.04, 61)];
-  const hem = new THREE.CylinderGeometry(0.1505, 0.152, 0.045, 24, 1, true);
-  hem.scale(1, 1, 0.74);
-  hem.translate(0, 0.9625, 0);
-  slateParts.push(colourise(hem, shade(SLATE, 0x1e2a30, 0.22), 0.02, 62));
-  const collar = new THREE.TorusGeometry(0.060, 0.0155, 10, 24);
-  collar.rotateX(Math.PI / 2);
-  collar.scale(1, 1, 0.82);
-  collar.translate(0, 1.530, 0);
-  slateParts.push(colourise(collar, shade(SLATE, 0x1e2a30, 0.28), 0.02, 63));
-  const hood = ellipsoid(0.098, 0.068, 0.048);
-  hood.translate(0, 1.498, -0.072);
-  slateParts.push(colourise(hood, shade(SLATE, 0x1e2a30, 0.18), 0.02, 64));
-  const hoodLip = ellipsoid(0.104, 0.048, 0.030);
-  hoodLip.translate(0, 1.470, -0.084);
-  slateParts.push(colourise(hoodLip, shade(SLATE, 0x1e2a30, 0.10), 0.02, 65));
-  grp.add(new THREE.Mesh(mergeGeos(slateParts), km.jacket));
-  // White tee: neck ring + V panel proud of the jacket chest.
-  const teeParts = [];
-  const ring = new THREE.TorusGeometry(0.047, 0.0085, 8, 20);
-  ring.rotateX(Math.PI / 2);
-  ring.scale(1, 1, 0.85);
-  ring.translate(0, 1.524, 0);
-  teeParts.push(colourise(ring, OFFWHITE, 0.02, 66));
-  teeParts.push(buildTeeVPanel());
-  grp.add(new THREE.Mesh(mergeGeos(teeParts), km.tee));
-  // Zipper: teeth run up the front to the V point, with short teeth
-  // following both slanted edges of the opening; metal pull at the top.
-  const teeth = [];
-  for (let s = 0; s < 17; s++) {
-    const y = 0.978 + s * 0.0286;
-    const t = new THREE.BoxGeometry(0.015, 0.020, 0.0035);
-    t.translate(0, y, frontZ(y) + 0.0018);
-    teeth.push(t);
-  }
+  g.add(latheFromProfile(torsoProfile, km.coat, 0.78, torsoPaint));
+  const wetProfile = torsoProfile.filter(([y]) => y >= 1.24)
+    .map(([y, r]) => [y, r + 0.0028]);
+  g.add(latheFromProfile(wetProfile, km.wet));
+  // Rounded shoulder caps (brief: 肩略圆), in the wet material — the
+  // shoulders are where twenty years of spray landed. Likeness pass:
+  // caps ride the new shoulder line (±0.175, 1.425) and grow with it.
   for (const sx of [-1, 1]) {
-    for (let s = 0; s < 4; s++) {
-      const t = (s + 0.5) / 4;
-      const y = 1.438 + t * 0.064;
-      const x = sx * (0.006 + t * 0.037);
-      const tooth = new THREE.BoxGeometry(0.011, 0.017, 0.003);
-      tooth.rotateY(sx * -0.30);
-      tooth.rotateZ(sx * -0.53);
-      tooth.translate(x, y, frontZ(y) * (1 - 0.55 * (x / 0.145) ** 2) + 0.0018);
-      teeth.push(tooth);
+    const cap = ellipsoid(0.070, 0.036, 0.066);
+    cap.translate(sx * 0.165, 1.385, 0);
+    g.add(new THREE.Mesh(colourise(cap, 0xffffff), km.wet));
+  }
+  // High collar. LIKENESS PASS — rebuilt from the sheet, which
+  // contradicts the brief's text: the drawn collar is a FLARED stand
+  // collar whose points reach jaw height at the sides (top ≈1.467,
+  // just under the chin at 1.419... the points cup the jaw from
+  // below/side), opening at the front in a wide V where the RUST
+  // LINING FACES show as two wings either side of the throat — not a
+  // glimpse, a designed read (LIKENESS-SPEC §3.4). Geometry: an
+  // outward-flaring cone (top r 0.148 > base r 0.118), front sector
+  // of 1.35 rad left open, the lining on a slightly smaller cone
+  // whose FRONT-facing inner surface carries the rust.
+  const COLLAR_GAP = 1.35;
+  const collarOut = new THREE.Mesh(
+    colourise(new THREE.CylinderGeometry(0.160, 0.118, 0.105, 22, 1, true, COLLAR_GAP / 2, Math.PI * 2 - COLLAR_GAP).scale(1, 1, 0.82).translate(0, 1.415, 0),
+      COAT_TINT()), km.coat);
+  g.add(collarOut);
+  const collarMat = new THREE.MeshToonMaterial({ color: PALETTE.rustLining, gradientMap: GRADIENT, side: THREE.BackSide });
+  const collarIn = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.155, 0.112, 0.101, 22, 1, true, COLLAR_GAP / 2, Math.PI * 2 - COLLAR_GAP).scale(1, 1, 0.82).translate(0, 1.417, 0),
+    collarMat);
+  g.add(collarIn);
+  // Collar rim: a short band on the same theta convention as the
+  // cones (guaranteed to follow the flare and stop at the same gap).
+  const collarRim = new THREE.Mesh(
+    colourise(new THREE.CylinderGeometry(0.163, 0.160, 0.012, 22, 1, true, COLLAR_GAP / 2, Math.PI * 2 - COLLAR_GAP).scale(1, 1, 0.82).translate(0, 1.464, 0),
+      COAT_TINT()), km.coat);
+  g.add(collarRim);
+  // The shirt glimpse inside the V: a grey-olive wedge at the throat
+  // (the sheet shows a work shirt under the open collar, one button's
+  // worth of it). Seated on the neck's front, inside the gap sector.
+  const shirt = new THREE.Mesh(
+    colourise(ellipsoid(0.052, 0.075, 0.030), shade(PALETTE.rock, PALETTE.oilcloth, 0.35)), km.toon);
+  shirt.position.set(0, 1.415, 0.038);
+  g.add(shirt);
+  // Placket seam: a dark tube hugging the torso's front profile exactly
+  // (its centreline is the profile itself, offset 1.5 mm proud), with the
+  // row of brass buttons seated on the same profile.
+  const profR = (y) => {
+    const P = torsoProfile;
+    for (let i = 0; i < P.length - 1; i++) {
+      if (y >= P[i][0] && y <= P[i + 1][0]) {
+        const t = (y - P[i][0]) / (P[i + 1][0] - P[i][0]);
+        return P[i][1] + (P[i + 1][1] - P[i][1]) * t;
+      }
     }
+    return P[P.length - 1][1];
+  };
+  const seamPts = [];
+  for (let i = 0; i <= 8; i++) {
+    const y = 0.99 + (1.46 - 0.99) * (i / 8);
+    seamPts.push(new THREE.Vector3(0, y, profR(y) * 0.78 + 0.0015));
   }
-  grp.add(new THREE.Mesh(mergeGeos(teeth), km.darkMetal));
-  const pull = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.022, 0.003).rotateX(0.25).translate(0, 1.442, frontZ(1.442) + 0.006), km.metal);
-  grp.add(pull);
-  // Side zip pockets: angled dark slits + the jacket's lower front.
-  const pockets = [];
-  for (const sx of [-1, 1]) {
-    const pk = new THREE.BoxGeometry(0.052, 0.009, 0.0035);
-    pk.rotateZ(sx * 0.45);
-    pk.rotateY(sx * -0.35);
-    pk.translate(sx * 0.104, 1.055, 0.0775);
-    pockets.push(pk);
+  const seam = new THREE.Mesh(
+    colourise(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(seamPts), 16, 0.0028, 6),
+      shade(COAT_TINT(), 0x000000, 0.35)), km.coat);
+  g.add(seam);
+  // Buttons: the sheet's row starts just under the collar V (first at
+  // ~1.32) and runs down the placket at ~0.09 spacing.
+  for (let i = 0; i < 5; i++) {
+    const y = 1.320 - i * 0.095;
+    const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.0095, 0.0095, 0.0045, 12).rotateX(Math.PI / 2), km.brass);
+    btn.position.set(0, y, profR(y) * 0.78 + 0.0035);
+    g.add(btn);
   }
-  grp.add(new THREE.Mesh(mergeGeos(pockets), km.darkMetal));
+  return g;
+}
+
+// The coat skirt: a real flaring lathe on the rig's skirt pivot (spring
+// in poseKeeper). Salt-paled stiff band at the hem (vertex paint by
+// height), and the back vent: a rust lining wedge glimpsed through a
+// centre-back slit, closed at the top with two pale stitches (the
+// details sheet's back view).
+function buildSkirt(km) {
+  const grp = new THREE.Group();
+  grp.position.y = 0.98;
+  // LIKENESS PASS: the sheet's coat is a true BELL — measured skirt
+  // radii run 0.257 @0.86 m out to r 0.350 at the hem (0.700 m wide),
+  // and the hem hangs LOW (bottom at 0.285 m, was 0.40). Round 2's
+  // r-0.222 hem was the single largest silhouette miss in the build:
+  // the drawn coat carries its weight at the bottom (brief §2 anchor
+  // 2), the model's carried none.
+  const profile = [
+    [0.285, 0.346], [0.37, 0.340], [0.48, 0.330], [0.67, 0.292], [0.86, 0.257], [1.00, 0.235],
+  ];
+  // The skirt rides km.toon with TRUE palette colours, not the coat
+  // texture: a multiplier can only darken, so the salt-paled hem band
+  // (a lightening) cannot be painted through km.coat at all.
+  const salt = new THREE.Color(shade(PALETTE.oilcloth, PALETTE.sand, 0.55));
+  const base = new THREE.Color(PALETTE.oilcloth);
+  const paint = (x, y, z, c) => {
+    const t = smooth01(0.50, 0.32, y) * 0.82; // salt band: the bottom ~18 cm (brief §4), re-based on the lower hem
+    c.copy(base).lerp(salt, t);
+    // STYLE PASS: broken tone across the skirt (hash noise) and a dark
+    // grime crust UNDER the salt at the very hem edge — the details
+    // sheet's hem is crusted, not clean-dipped.
+    const h = Math.sin(x * 141.3 + y * 297.1 + z * 89.3) * 43758.5453;
+    const n = h - Math.floor(h);
+    c.multiplyScalar(0.92 + 0.12 * n);
+    if (y < 0.315) c.lerp(new THREE.Color(0x4a3d2e), 0.30 * (0.315 - y) / 0.03);
+  };
+  // The skirt is lathed in two arcs, leaving a real centre-back gap —
+  // the vent. (Lathe phi runs from +X around; the back is phi = pi.)
+  const GAP = 0.10;
+  const segA = latheFromProfile(profile, km.toon, 0.78, paint, 0, Math.PI - GAP);
+  const segB = latheFromProfile(profile, km.toon, 0.78, paint, Math.PI + GAP, Math.PI - GAP);
+  segA.geometry.translate(0, -0.98, 0);
+  segB.geometry.translate(0, -0.98, 0);
+  grp.add(segA); grp.add(segB);
+  // The rust lining wedge glimpsed through the vent (group-local y:
+  // world 0.40 -> -0.58), sitting just inside the new hem surface
+  // (back surface at hem = 0.354 x 0.78 squash ≈ 0.276).
+  const vent = new THREE.Mesh(
+    colourise(new THREE.BoxGeometry(0.058, 0.24, 0.010), PALETTE.rustLining), km.toon);
+  vent.position.set(0, -0.580, -0.262);
+  grp.add(vent);
+  // Two pale stitches closing the vent's top, as drawn on the sheet.
+  for (let i = 0; i < 2; i++) {
+    const st = new THREE.Mesh(new THREE.BoxGeometry(0.013, 0.0022, 0.003),
+      new THREE.MeshToonMaterial({ color: PALETTE.sand, gradientMap: GRADIENT }));
+    st.position.set((i ? 1 : -1) * 0.006, -0.445, -0.272);
+    st.rotation.z = (i ? -1 : 1) * 0.5;
+    grp.add(st);
+  }
   return grp;
 }
 
-// Whole-arm sweep profile: deltoid peak inside the profile, forearm peak
-// at 30% of the forearm (record limb numbers), no separate shoulder ball.
-const ARM_PROFILE_V3 = [
-  { t: 0, r: 0.050 }, { t: 0.13, r: 0.062 }, { t: 0.30, r: 0.047 },
-  { t: 0.48, r: 0.041 }, { t: 0.64, r: 0.046 }, { t: 0.82, r: 0.036 }, { t: 1, r: 0.027 },
-];
-
-// A hand: palm + wrist as ONE lathe volume, thenar/hypothenar mounds,
-// plus one of two hand ends:
-//  * GRIP (axe / lantern): a single SCULPTED FIST volume — see
-//    buildFistGeo. The rescue round's wrap-arc jointed fingers were
-//    geometrically closed on the handle yet read as a fractured bone
-//    claw in close-up (thin tubes, ball joints, splayed tips), and the
-//    wrap plane assumed an X-axis handle while the axe haft actually
-//    runs near-vertical through the pocket. A fist is a volume, not a
-//    chain: bulges + shaded grooves suggest the four curled fingers,
-//    a tapered thumb sweeps diagonally across the front, and the
-//    handle passes through the mass and emerges at both ends.
-//  * RELAXED: jointed fingers rebuilt as smooth tapered sweeps at
-//    near-human thickness — no ball joints, no splay, tips aligned.
-// Palm faces +Z, fingers reach -Y. Hand parts use a single skin volume
-// family and zero colour jitter (jitter drew seams on part boundaries).
-const FINGER_X = [-0.0235, -0.0078, 0.0078, 0.0235];
-const GROOVE_X = [-0.0157, 0, 0.0157];
-const FIST_R = [0.0415, 0.0375, 0.0315]; // canonical fist half extents
-
-// The fist volume, in canonical grip space: origin at the grip pocket,
-// handle along +X, finger backs facing +Z, palm behind (-Z). A unit
-// sphere is scaled to the fist ellipsoid, then displaced: four finger
-// bulges on the front face, three grooves between them (indented AND
-// darkened — a toon/standard material needs the colour groove to read
-// the separation), a knuckle ridge along the top-front, fingertips
-// tucked at the lower front, pinky end (-X... +X holds the shortest
-// finger in this model's layout) tapered, palm side flattened.
-function buildFistGeo(side) {
-  const g = new THREE.SphereGeometry(1, 36, 26);
-  const p = g.attributes.position;
-  const v = new THREE.Vector3();
-  const groove = new Float32Array(p.count);
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i);
-    let x = v.x * FIST_R[0], y = v.y * FIST_R[1], z = v.z * FIST_R[2];
-    const front = Math.max(0, v.z); // 0 at the equator, 1 at the +Z pole
-    const wy = smooth01(-0.034, -0.020, y) * (1 - smooth01(0.022, 0.034, y));
-    let gv = 0, bv = 0;
-    for (const gx of GROOVE_X) { const d = (x - gx) / 0.0038; gv += Math.exp(-d * d); }
-    for (const fx of FINGER_X) { const d = (x - fx) / 0.0088; bv += Math.exp(-d * d); }
-    gv = Math.min(1, gv); bv = Math.min(1, bv);
-    z += (0.0042 * bv - 0.0066 * gv) * front * wy;
-    const kd = (y - 0.016) / 0.008; // knuckle ridge, top-front
-    z += 0.0022 * Math.exp(-kd * kd) * front;
-    z -= 0.0035 * (1 - smooth01(-0.030, -0.014, y)) * front; // fingertips tuck under
-    if (v.z < 0) z *= 0.90; // flatter palm side
-    const taper = 1 - 0.10 * smooth01(0.018, 0.040, x); // pinky-end taper
-    y *= taper; z *= taper;
-    groove[i] = gv * front * wy;
-    p.setXYZ(i, x, y, z);
+// The rope coil on his back (brief §2 anchor, LOOK-LOCK size verbatim:
+// 0.22 x 0.29 m, centre 1.30 m). Three loops, one whipping of waxed line,
+// one frayed tail tucked back — twenty years of habit, not decoration.
+function buildCoil(km) {
+  const g = new THREE.Group();
+  const ropeCol = shade(PALETTE.hatBrown, PALETTE.sand, 0.45);
+  const loops = [0.0625, 0.0785, 0.0945];
+  const parts = [];
+  loops.forEach((R, i) => {
+    const t = new THREE.TorusGeometry(R, 0.0155, 8, 28);
+    t.scale(1, KEEPER_SPEC.coilH / KEEPER_SPEC.coilW, 1);
+    t.translate(0, 0, (i - 1) * 0.017);
+    parts.push(colourise(t, ropeCol, 0.05, 41 + i));
+  });
+  // Whipping: a waxed-line wrap binding the loops at the upper right.
+  const whip = new THREE.Mesh(
+    colourise(new THREE.BoxGeometry(0.020, 0.036, 0.052), shade(ropeCol, PALETTE.hatBrown, 0.35)), km.rope);
+  whip.position.set(0.062, 0.098, 0);
+  whip.rotation.z = -0.62;
+  g.add(new THREE.Mesh(mergeGeos(parts), km.rope));
+  g.add(whip);
+  // Frayed tail, tucked back into the bottom loop.
+  const rng = mulberry(47);
+  for (let i = 0; i < 3; i++) {
+    const tail = new THREE.Mesh(
+      colourise(new THREE.ConeGeometry(0.0045, 0.024, 6).rotateX(Math.PI), ropeCol), km.rope);
+    tail.position.set(-0.018 + i * 0.016, -0.130 - rng() * 0.004, 0.006);
+    tail.rotation.z = (rng() - 0.5) * 0.5;
+    g.add(tail);
   }
-  g.computeVertexNormals();
-  // Paint: skin, groove cores darkened toward the lining tone, no jitter.
+  g.position.set(0, KEEPER_SPEC.coilCY, -0.198); // likeness pass: torso r 0.238 x 0.78 squash = 0.186 back surface; coil rides it
+  return g;
+}
+
+// ---------------------------------------------------------------- hands & arms
+// The sculpted fist (kept machinery — it is the grip): a palm mass with
+// four knuckle bulges and groove shading, plus a thumb ellipsoid, merged
+// into one smooth volume. The fist's origin IS the grip point and its
+// local Y axis is the handle axis, so the handle passes through the fist
+// by construction; the numbers are verified in verify-design.mjs.
+// Design additions: the fist is a LARGE working hand (brief §1: 大手 —
+// palm scaled up a touch), the lantern fist carries the pale rope scar
+// across its palm (painted), the axe fist (his LEFT hand) wears the thin
+// brass ring on its ring finger.
+// Fist radii: long enough along the handle axis (Y) that the haft stays
+// inside the fist across the whole grip zone — at the end stations the
+// ellipsoid's cross-section shrinks, and the Z radius must still clear
+// the haft radius (verified numerically in verify-design.mjs).
+// Likeness pass: x1.12 — the sheet's hands are LARGE (fist ~0.10 m
+// across, hand length 0.171 m wrist to fingertips). A uniformly bigger
+// fist only deepens the grip containment (verify-design.mjs re-proves
+// it); the grip pocket position is unchanged.
+const FIST_R = [0.0493, 0.0487, 0.0403];
+
+function buildFistGeo(km, { palmScar = false } = {}) {
+  const palm = new THREE.SphereGeometry(1, 22, 16);
+  palm.scale(FIST_R[0], FIST_R[1], FIST_R[2]);
+  const pos = palm.attributes.position;
+  const col = new Float32Array(pos.count * 3);
   const base = new THREE.Color(PALETTE.skin);
-  const dark = new THREE.Color(shade(PALETTE.skin, PALETTE.rustLining, 0.45));
-  const col = new Float32Array(p.count * 3);
-  const c = new THREE.Color();
-  for (let i = 0; i < p.count; i++) {
-    c.copy(base).lerp(dark, Math.min(1, groove[i]));
+  const scarC = new THREE.Color(shade(PALETTE.skin, PALETTE.lampWarm, 0.30));
+  const v = new THREE.Vector3();
+  const FINGER_X = [-0.0278, -0.0093, 0.0093, 0.0278]; // scaled with FIST_R (likeness pass)
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const u = v.clone().normalize();
+    let bulge = 0, groove = 0;
+    if (u.z > 0.25) {
+      for (const fx of FINGER_X) bulge += gauss2(u.x * FIST_R[0] - fx, u.y * FIST_R[1] + 0.0045, 0.0118);
+      for (const gx of [-0.0185, 0, 0.0185]) groove += gauss2(u.x * FIST_R[0] - gx, u.y * FIST_R[1] + 0.0045, 0.0039);
+    }
+    const s = 1 + 0.085 * bulge - 0.05 * groove;
+    pos.setXYZ(i, v.x * s, v.y * s, v.z * s);
+    const sh = 1 - 0.16 * groove + 0.05 * bulge;
+    let c = base.clone().multiplyScalar(sh);
+    // The rope scar: a pale band across the palm (the -Z face), where
+    // twenty years of hauling line has written itself (brief §4).
+    if (palmScar && u.z < -0.45 && Math.abs(u.y * FIST_R[1] + 0.002) < 0.0075) {
+      c.lerp(scarC, 0.55);
+    }
+    // Details panel six: the same hand carries a pale scar streak
+    // across its BACK (the +Z knuckle face — the side that reads when
+    // the fist closes on the bail). A short diagonal, as drawn.
+    if (palmScar && u.z > 0.45 && Math.abs(u.x * FIST_R[0] * 0.9 - u.y * FIST_R[1] - 0.006) < 0.0042) {
+      c.lerp(scarC, 0.50);
+    }
     col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
   }
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return g;
+  palm.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  palm.computeVertexNormals();
+  return palm;
 }
 
-// The gripping thumb: ONE tapered solid lying diagonally across the
-// front of the fist, root low on the thumb side, tip crossing over the
-// index/middle bulges — a power grip's thumb, not a cross pin. Built
-// as a vertex-tapered ellipsoid (a closed surface): two sweep-tube
-// attempts failed here — wherever the tube crossed the fist's surface
-// at a shallow angle, the rim shader lit the thin emerging slice as a
-// pale fin on the silhouette (thumb-less A/B render proved the tube
-// was the artifact). The ellipsoid emerges only through the FRONT
-// face, at a steep angle, everywhere along its length.
-function buildFistThumb(side) {
-  const th = -side; // thumb toward the midline
-  const g = new THREE.SphereGeometry(1, 22, 16);
-  g.scale(0.0245, 0.0100, 0.0078);
-  const p = g.attributes.position;
-  const v = new THREE.Vector3();
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i);
-    // Taper toward the tip (+X local end): cross-section shrinks 38%.
-    const k = 1 - 0.38 * smooth01(0.0, 0.0245, v.x);
-    p.setXYZ(i, v.x, v.y * k, v.z * k);
-  }
-  g.computeVertexNormals();
-  // Long axis onto the front-face diagonal (root -> tip direction).
-  const ang = Math.atan2(0.032, -th * 0.034);
-  g.rotateZ(ang);
-  g.translate(th * 0.007, -0.002, 0.0275);
-  return colourise(g, PALETTE.skin, 0, 131);
-}
-
-// Assemble the fist in canonical space. No separate thumb nail: as a
-// proud ellipsoid it read as a stuck-on dot at close range; the groove
-// shading carries the finger read on its own.
-function buildFist(km, side) {
+function buildFist(km, side, gripKind) {
   const grp = new THREE.Group();
-  grp.add(new THREE.Mesh(mergeGeos([buildFistGeo(side), buildFistThumb(side)]), km.skin));
+  const geo = buildFistGeo(km, { palmScar: gripKind === 'lantern' });
+  const thumb = ellipsoid(0.0129, 0.0230, 0.0129, 12, 10);
+  const th = -side;
+  thumb.translate(th * 0.0347, -0.0146, 0.0224);
+  const merged = mergeGeos([geo, colourise(thumb, PALETTE.skin)]);
+  const mesh = new THREE.Mesh(merged, km.toon);
+  grp.add(mesh);
+  grp.userData.fistMesh = mesh;
+  // His LEFT ring finger (the axe fist) wears the thin plain brass ring:
+  // a band around the curled finger where it crosses the fist's front —
+  // its front quadrant sits proud of the knuckle bulge, as a worn ring
+  // reads at this scale.
+  if (gripKind === 'axe') {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0140, 0.0029, 6, 18).rotateY(Math.PI / 2), km.brass);
+    ring.position.set(0.0093, -0.0045, 0.0308);
+    grp.add(ring);
+  }
   return grp;
 }
 
+// Basis-align the fist: local +Y onto `dir`, local +Z as near `hintZ`.
+function basisQuat(dir, hintZ) {
+  const y = dir.clone().normalize();
+  const z0 = hintZ.clone().sub(y.clone().multiplyScalar(hintZ.dot(y)));
+  const z = (z0.lengthSq() > 1e-8 ? z0.normalize() : new THREE.Vector3(0, 0, 1));
+  const x = new THREE.Vector3().crossVectors(y, z);
+  const m = new THREE.Matrix4().makeBasis(x, y, z);
+  return new THREE.Quaternion().setFromRotationMatrix(m);
+}
+
+// A hand at a wrist point: the grip fist when a tool is held (both of
+// this keeper's hands always hold one), else the relaxed hand.
 function buildHand(km, side, gripKind) {
   const grp = new THREE.Group();
-  const skinParts = [], nailParts = [];
-  const palmPts = [
-    [0.0160, -0.108], [0.0245, -0.098], [0.0290, -0.074], [0.0305, -0.045],
-    [0.0275, -0.020], [0.0215, 0.004], [0.0200, 0.020], [0.0205, 0.034],
-  ].map(([r, y]) => new THREE.Vector2(r, y));
-  const palm = new THREE.LatheGeometry(palmPts, 22);
-  palm.scale(1, 1, 0.62);
-  palm.computeVertexNormals();
-  skinParts.push(colourise(palm, PALETTE.skin, 0, 91));
-  const thSign = -side; // thumb toward the midline, palm forward
-  // Mounds sit mostly INSIDE the palm volume (proud by ~3 mm only) so
-  // they read as palm flesh, not as balls glued onto the surface.
-  const thenar = ellipsoid(0.0120, 0.023, 0.0100);
-  thenar.translate(thSign * 0.0195, -0.048, 0.002);
-  skinParts.push(colourise(thenar, PALETTE.skin, 0, 93));
-  const hypo = ellipsoid(0.0095, 0.020, 0.0085);
-  hypo.translate(-thSign * 0.0200, -0.050, 0.001);
-  skinParts.push(colourise(hypo, PALETTE.skin, 0, 94));
-
+  const skin = PALETTE.skin;
+  // Likeness pass: palm lengthened ~x1.15 (the sheet's hand is long —
+  // 0.171 m wrist to fingertips — and broad).
+  const prof = [
+    [0.039, 0.034], [0.014, 0.041], [-0.021, 0.045], [-0.060, 0.042],
+    [-0.094, 0.037], [-0.120, 0.028], [-0.124, 0.016],
+  ];
+  const palmPts = prof.map(([y, r]) => new THREE.Vector2(r, y));
+  const palm = new THREE.LatheGeometry(palmPts, 18);
+  palm.scale(1.12, 1, 0.72);
+  grp.add(new THREE.Mesh(colourise(palm, skin), km.toon));
+  const wrist = ellipsoid(0.033, 0.020, 0.025, 14, 10);
+  wrist.translate(0, 0.040, 0);
+  grp.add(new THREE.Mesh(colourise(wrist, skin), km.toon));
   if (gripKind) {
-    // ---- sculpted fist, oriented onto the tool's handle axis ----
-    const fist = buildFist(km, side);
+    const fist = buildFist(km, side, gripKind);
+    fist.position.set(0, GRIP_CY, GRIP_CZ);
     if (gripKind === 'axe') {
-      // Canonical +X must lie on the axe haft: the haft direction in
-      // hand space is the axe's own tilt (AXE_TILT) applied to +Y.
-      const d = new THREE.Vector3(0, 1, 0).applyEuler(new THREE.Euler(...AXE_TILT)).normalize();
-      const zA = new THREE.Vector3(0, 0, 1).addScaledVector(d, -d.z).normalize();
-      const yA = new THREE.Vector3().crossVectors(zA, d);
-      fist.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(d, yA, zA));
-      fist.position.set(0, GRIP_CY, GRIP_CZ);
+      // The fist's handle axis (+Y) goes onto the haft's TRUE direction
+      // in arm space: the axe group's Euler applied to +Y. (The shipped
+      // port instead fed the Euler angles themselves as a direction —
+      // that is the original sin behind its floating axe: the fist sat
+      // ~90 degrees off the haft. Do not reintroduce it.)
+      const haftDir = new THREE.Vector3(0, 1, 0).applyEuler(new THREE.Euler(...AXE_TILT));
+      fist.quaternion.copy(basisQuat(haftDir, new THREE.Vector3(0, 0, 1)));
     } else {
-      // Lantern: the bail already runs along X at the pocket. Lift the
-      // mass a touch so the wire sits in the finger curl, knuckles above.
-      fist.position.set(0, GRIP_CY + 0.004, GRIP_CZ - 0.002);
+      fist.quaternion.copy(basisQuat(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1)));
     }
-    grp.add(new THREE.Mesh(mergeGeos(skinParts), km.skin));
     grp.add(fist);
-    if (side < 0) grp.add(buildWatch(km));
+    grp.userData.fist = fist;
     return grp;
   }
-
-  // ---- relaxed hand: smooth tapered finger sweeps, no ball joints ----
-  const fingers = [
-    { x: -0.0235, total: 0.079, s: 0.96 }, { x: -0.0078, total: 0.085, s: 1.0 },
-    { x: 0.0078, total: 0.076, s: 0.97 }, { x: 0.0235, total: 0.060, s: 0.88 },
-  ];
-  const relaxed = [0.32, 0.50, 0.66]; // cumulative direction angles
+  const th = -side;
+  const palmBottomY = -0.122, knuckleY = palmBottomY + 0.016;
+  const fingerLens = [0.058, 0.067, 0.063, 0.049];
+  const fingerX = [-0.0278, -0.0093, 0.0093, 0.0278];
+  const parts = [];
   for (let f = 0; f < 4; f++) {
-    const { x, total, s } = fingers[f];
-    const fan = (f - 1.5) * 0.014; // near-parallel, slight natural fan
-    const segs = [total * 0.44, total * 0.32, total * 0.24];
-    const joints = [[x, -0.098, 0.006]];
-    let jx = x, jy = -0.098, jz = 0.006, tipA = 0;
-    for (let sg = 0; sg < 3; sg++) {
-      const A = relaxed[sg];
-      jx += fan * segs[sg] * 0.5;
-      jy -= Math.cos(A) * segs[sg];
-      jz += Math.sin(A) * segs[sg];
-      joints.push([jx, jy, jz]);
-      tipA = A;
-    }
-    // Subdivide the joint polyline so the sweep bends at the knuckles
-    // instead of kinking around exposed joint balls.
-    const path = [joints[0]];
-    for (let sg = 0; sg < 3; sg++) {
-      const a = joints[sg], b = joints[sg + 1];
-      path.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], b);
-    }
-    const r0 = 0.0088 * s;
-    const profile = [
-      { t: 0, r: 0.0020 }, { t: 0.08, r: r0 }, { t: 0.30, r: r0 * 0.95 }, { t: 0.55, r: 0.0078 * s },
-      { t: 0.80, r: 0.0066 * s }, { t: 0.93, r: 0.0052 * s }, { t: 1, r: 0.0016 },
-    ];
-    skinParts.push(colourise(sweepPath(path, profile, { rings: 24, radial: 11 }), PALETTE.skin, 0, 95));
-    // Nail just behind the fingertip, on the back of the last segment.
-    const tip = joints[3];
-    const nail = ellipsoid(0.0052, 0.0068, 0.0020);
-    nail.rotateX(Math.PI - tipA);
-    nail.translate(tip[0], tip[1] + Math.cos(tipA) * 0.004, tip[2] - Math.sin(tipA) * 0.004 - 0.001);
-    nailParts.push(colourise(nail, shade(PALETTE.skin, PALETTE.rustLining, 0.30), 0, 96));
+    const len = fingerLens[f], r = 0.0078;
+    const p = sweepPath(
+      [[fingerX[f], knuckleY, 0.002], [fingerX[f], knuckleY - len * 0.55, 0.006], [fingerX[f], knuckleY - len, 0.016]],
+      prof([[0, r], [0.45, r * 0.92], [1, r * 0.55]]), { rings: 9, radial: 10 });
+    parts.push(colourise(fixSweep(p), skin));
   }
-  // Thumb: one tapered sweep, opposed and relaxed.
-  const tb = [thSign * 0.026, -0.040, 0.008];
-  const tm = [tb[0] + thSign * 0.014, tb[1] - 0.026, tb[2] + 0.010];
-  const tt = [tm[0] - thSign * 0.004, tm[1] - 0.022, tm[2] + 0.012];
-  const thumbProfile = [
-    { t: 0, r: 0.0016 }, { t: 0.10, r: 0.0095 }, { t: 0.45, r: 0.0092 }, { t: 0.78, r: 0.0078 }, { t: 1, r: 0.0018 },
-  ];
-  skinParts.push(colourise(sweepPath([tb, [(tb[0] + tm[0]) / 2, (tb[1] + tm[1]) / 2, (tb[2] + tm[2]) / 2], tm, [(tm[0] + tt[0]) / 2, (tm[1] + tt[1]) / 2, (tm[2] + tt[2]) / 2], tt], thumbProfile, { rings: 20, radial: 11 }), PALETTE.skin, 0, 97));
-  const tnail = ellipsoid(0.0056, 0.0072, 0.0020);
-  tnail.rotateX(0.9);
-  tnail.translate(tt[0], tt[1] + 0.002, tt[2] - 0.004);
-  nailParts.push(colourise(tnail, shade(PALETTE.skin, PALETTE.rustLining, 0.30), 0, 99));
-  grp.add(new THREE.Mesh(mergeGeos(skinParts), km.skin));
-  grp.add(new THREE.Mesh(mergeGeos(nailParts), km.lip));
-  if (side < 0) grp.add(buildWatch(km));
+  const thumb = sweepPath(
+    [[th * 0.034, -0.052, 0.006], [th * 0.040, -0.082, 0.016], [th * 0.034, -0.106, 0.026]],
+    prof([[0, 0.0095], [0.5, 0.0088], [1, 0.0058]]), { rings: 9, radial: 10 });
+  parts.push(colourise(fixSweep(thumb), skin));
+  grp.add(new THREE.Mesh(mergeGeos(parts), km.toon));
   return grp;
 }
 
-// Wrist watch (record: left wrist). RESCUE: the strap is an ellipse
-// fitted to the lathe wrist (x r 0.0255 / z r 0.0158 at hand-local
-// y -0.012) and the case sits flat on the DORSAL side — the old design
-// mounted the case on an X-axis stalk beside the wrist, where it read
-// as a black bolt / floating ring in every close-up.
-function buildWatch(km) {
-  const grp = new THREE.Group();
-  const strapGeo = new THREE.TorusGeometry(0.0258, 0.0048, 8, 22).rotateX(Math.PI / 2);
-  strapGeo.scale(1, 1, 0.62);
-  const strap = new THREE.Mesh(strapGeo, km.strap);
-  strap.position.y = -0.012;
-  grp.add(strap);
-  const caseMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.0138, 0.0138, 0.0062, 20).rotateX(Math.PI / 2).translate(0, -0.012, -0.0168), km.metal);
-  grp.add(caseMesh);
-  const face = new THREE.Mesh(new THREE.CircleGeometry(0.0112, 20).rotateY(Math.PI).translate(0, -0.012, -0.0200), km.watchFace);
-  grp.add(face);
-  return grp;
-}
-
-// One arm: jacket sleeve sweep + ribbed cuff + hand, in shoulder-local
-// space. Shoulder at the group origin, arm hanging down -Y.
+// Arm: a lofted coat sleeve from the rounded shoulder to the cuff, the
+// cuff TURNED to show the rust lining (brief §4), and — on his LEFT arm
+// only (side +1) — the sailor-stitched elbow patch: dark canvas ellipse
+// with big pale stitches around its rim.
 function buildArm(km, side, gripKind) {
   const group = new THREE.Group();
-  const path = [[side * -0.055, 0.040, 0], [side * 0.002, -0.10, 0.002], [side * 0.030, -0.31, 0.008], [side * 0.016, -0.615, 0.020]];
-  const sweep = sweepPath(path, ARM_PROFILE_V3, { rings: 18, radial: 20 });
-  colourise(sweep, SLATE, 0.04, 101);
-  const parts = [sweep];
-  const cuff = new THREE.TorusGeometry(0.0278, 0.0058, 10, 20);
-  cuff.rotateX(Math.PI / 2);
-  cuff.translate(side * 0.016, -0.604, 0.020);
-  parts.push(colourise(cuff, shade(SLATE, 0x1e2a30, 0.30), 0, 103));
-  group.add(new THREE.Mesh(mergeGeos(parts), km.jacket));
+  const coatCol = COAT_TINT();
+  // Likeness pass: the arm is SHORTER (shoulder -> wrist 0.53, the
+  // sheet's fist rides at mid-thigh) and the sleeve is FATTER (upper
+  // r 0.092 -> cuff 0.060; the drawn sleeves are heavy oilcloth tubes),
+  // bowed OUTWARD (elbow/wrist x offsets flipped positive) so the arms
+  // hang in the sheet's A-line instead of hugging the coat.
+  const sleeve = sweepPath(
+    [[0, 0.0, 0], [side * 0.055, -0.26, 0.006], [side * 0.095, -0.505, 0.018]],
+    prof([[0, 0.070], [0.30, 0.078], [0.52, 0.076], [0.78, 0.070], [1, 0.062]]), { rings: 16, radial: 14 });
+  group.add(new THREE.Mesh(colourise(fixSweep(sleeve), coatCol, 0.05, 53 + side), km.coat));
+  // Shoulder ball inside the cap.
+  const ball = ellipsoid(0.058, 0.046, 0.056);
+  ball.translate(0, -0.012, 0);
+  group.add(new THREE.Mesh(colourise(ball, coatCol), km.coat));
+  // Turned cuff: rust band + the oilcloth fold above it (bigger, like
+  // the sheet's heavy turned cuffs).
+  const cuff = new THREE.Mesh(
+    colourise(new THREE.CylinderGeometry(0.062, 0.064, 0.058, 14).translate(side * 0.095, -0.497, 0.018),
+      PALETTE.rustLining), km.toon);
+  group.add(cuff);
+  const fold = new THREE.Mesh(
+    colourise(new THREE.TorusGeometry(0.062, 0.009, 8, 16).rotateX(Math.PI / 2).translate(side * 0.095, -0.468, 0.018),
+      shade(0xffffff, PALETTE.hatBrown, 0.20)), km.coat);
+  group.add(fold);
+  // The elbow patch — his left arm only (elbow at -0.24 on the
+  // shorter arm; patch and stitches scale with the fatter sleeve).
+  if (side > 0) {
+    const patchCol = shade(PALETTE.oilcloth, PALETTE.hatBrown, 0.20);
+    const patch = ellipsoid(0.050, 0.062, 0.020, 16, 12);
+    // Re-seated (details pass): the patch centre sat INSIDE the fatter
+    // likeness sleeve (surface at r ~0.077 on the back quadrant, patch
+    // face reached only 0.072) — it was buried. Centre pushed out so
+    // the face stands ~9 mm proud, stitches on the patch face.
+    patch.translate(side * 0.052, -0.240, -0.066);
+    group.add(new THREE.Mesh(colourise(patch, patchCol), km.toon));
+    const stitchMat = new THREE.MeshToonMaterial({ color: PALETTE.sand, gradientMap: GRADIENT });
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.0026, 0.0034), stitchMat);
+      dash.position.set(
+        side * 0.052 + Math.sin(a) * 0.046,
+        -0.240 + Math.cos(a) * 0.058,
+        -0.066 - 0.0185 - Math.abs(Math.cos(a)) * 0.002);
+      dash.rotation.z = -a;
+      group.add(dash);
+    }
+  }
+  const wrist = new THREE.Vector3(side * 0.095, -0.53, 0.022);
   const hand = buildHand(km, side, gripKind);
-  hand.position.set(side * 0.016, -0.615, 0.020);
+  hand.position.copy(wrist);
   group.add(hand);
-  return { group, hand, wrist: new THREE.Vector3(side * 0.016, -0.615, 0.020) };
+  return { group, wrist, hand };
 }
 
-// Hurricane lantern, card 13: font, burner, onion globe, guard wires, air tubes,
-// top cap, bail. Group origin at the bail hinge; body hangs below.
-function buildLantern(mats) {
+// ---------------------------------------------------------------- tools
+// The lantern — LIKENESS PASS REBUILD. Rounds 1-2 carried a small
+// rectangular cage (0.11 wide, 0.25 tall); the design sheet's lamp is a
+// full hurricane lantern with presence (LIKENESS-SPEC §1/§3.2,
+// measured): 0.21 m wide, lamp body 0.366 m, grip-to-base 0.50 m — as
+// tall as the head, the silhouette's lower mass block (brief §2
+// anchor 3). Form from the sheet's front + details views: a thin wire
+// bail arching from lugs at the font up through the fist; a small cap
+// ring and a SOOT-BLACKENED chimney cap; a flared collar; two curved
+// lift tubes bowing out past the glass; a bulbous globe with an X
+// brace across its face; a wide fuel font on a flared foot; one small
+// dent low on the font. Origin AT the bail apex = the grip point, so
+// the apex passes through the fist's grip pocket by construction.
+function buildLantern(km) {
   const g = new THREE.Group();
-  const toon = [];
-  const brass = [];
-  // Bail: half-torus arc above the cap.
-  const bail = new THREE.TorusGeometry(0.055, 0.006, 6, 18, Math.PI);
-  brass.push(colourise(bail, PALETTE.brass, 0, 111));
-  // Top cap: truncated cone.
-  const cap = new THREE.CylinderGeometry(0.0225, 0.0425, 0.045, 12);
-  cap.translate(0, -0.045, 0);
-  brass.push(colourise(cap, PALETTE.brass, 0, 112));
-  // Air tubes: two arcs from the cap down to the burner.
-  for (const sx of [-1, 1]) {
-    const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(sx * 0.040, -0.055, 0),
-      new THREE.Vector3(sx * 0.055, -0.10, 0),
-      new THREE.Vector3(sx * 0.045, -0.155, 0),
-      new THREE.Vector3(sx * 0.028, -0.175, 0),
-    ]);
-    brass.push(colourise(new THREE.TubeGeometry(curve, 10, 0.006, 6), PALETTE.brass, 0, 113));
-  }
-  // Guard wires: three vertical arcs around the globe.
-  for (let w = 0; w < 3; w++) {
-    const wire = new THREE.TorusGeometry(0.050, 0.0035, 5, 14, Math.PI * 0.9);
-    wire.rotateY((w * Math.PI) / 3);
-    wire.rotateZ(Math.PI * 0.05);
-    wire.translate(0, -0.115, 0);
-    brass.push(colourise(wire, PALETTE.brass, 0, 114));
-  }
-  // Burner + wick knob.
-  const burner = new THREE.CylinderGeometry(0.0275, 0.0275, 0.03, 12);
-  burner.translate(0, -0.175, 0);
-  brass.push(colourise(burner, PALETTE.brass, 0, 115));
-  const knob = new THREE.CylinderGeometry(0.007, 0.007, 0.02, 8);
-  knob.rotateZ(Math.PI / 2);
-  knob.translate(0.035, -0.175, 0);
-  brass.push(colourise(knob, PALETTE.brass, 0, 116));
-  // Oil font: lathe, bottom-heavy.
-  const fontPts = [
-    new THREE.Vector2(0.001, -0.235), new THREE.Vector2(0.055, -0.235),
-    new THREE.Vector2(0.065, -0.215), new THREE.Vector2(0.050, -0.195),
-    new THREE.Vector2(0.055, -0.190), new THREE.Vector2(0.001, -0.190),
-  ];
-  const font = new THREE.LatheGeometry(fontPts, 14);
-  brass.push(colourise(font, PALETTE.brass, 0, 117));
-  const toonMesh = new THREE.Mesh(mergeGeos(toon), mats.toon);
-  const brassMesh = new THREE.Mesh(mergeGeos(brass), mats.brass);
-  // Glass globe + flame: the one warm accent, unlit material.
-  const globePts = [
-    new THREE.Vector2(0.020, -0.158), new THREE.Vector2(0.030, -0.15),
-    new THREE.Vector2(0.042, -0.13), new THREE.Vector2(0.0475, -0.105),
-    new THREE.Vector2(0.042, -0.085), new THREE.Vector2(0.030, -0.065),
-  ];
-  const globe = new THREE.LatheGeometry(globePts, 14);
-  const globeMesh = new THREE.Mesh(globe, mats.warm);
-  const flame = ellipsoid(0.011, 0.019, 0.011);
-  flame.translate(0, -0.125, 0);
-  const flameMesh = new THREE.Mesh(flame, mats.warm);
-  g.add(toonMesh, brassMesh, globeMesh, flameMesh);
-  return g;
-}
-
-// Axe: the keeper's only tool. RESCUE: built around the grip point —
-// the group origin IS the fist pocket centre of the holding hand, and
-// the fist sits close under the head as the brief demands: handle runs
-// +0.20 above the fist (into the head) and only -0.10 below it (a
-// natural short butt); the head sits above the fist, blade facing
-// forward (+Z, away from the body). The old build hung the whole axe
-// from a point 0.20 above the wrist with the blade on TOP of the head
-// block, so in pose it floated beside the arm like a hammer on a stick
-// growing out of the hand.
-function buildAxe(mats) {
-  const g = new THREE.Group();
-  const handle = new THREE.CylinderGeometry(0.0155, 0.0170, 0.30, 10);
-  handle.translate(0, 0.05, 0);
-  const handleMesh = new THREE.Mesh(colourise(handle, PALETTE.driftwood, 0.04, 121), mats.toon);
-  const headBlock = new THREE.BoxGeometry(0.026, 0.078, 0.070);
-  headBlock.translate(0, 0.152, 0.006);
-  const blade = new THREE.BoxGeometry(0.020, 0.070, 0.026);
-  blade.rotateX(0.10);
-  blade.translate(0, 0.150, 0.044);
-  const edge = new THREE.BoxGeometry(0.0205, 0.064, 0.007);
-  edge.rotateX(0.10);
-  edge.translate(0, 0.150, 0.0585);
-  const headMesh = new THREE.Mesh(mergeGeos([
-    colourise(headBlock, shade(PALETTE.rock, 0x1e2a30, 0.3), 0, 122),
-    colourise(blade, shade(PALETTE.rock, 0x1e2a30, 0.15), 0, 124),
-    colourise(edge, PALETTE.rock, 0, 123),
-  ]), mats.toon);
-  g.add(handleMesh, headMesh);
-  return g;
-}
-
-
-// Jeans top: pelvis lathe + waistband + button + fly + pocket slits +
-// back pockets, in body space (the jacket hem covers the waistband,
-// fly and pocket tops peek below it — contemporary fit).
-function buildJeansTop(km) {
-  const prof = [[0.855, 0.136], [0.92, 0.147], [0.98, 0.145], [1.03, 0.138]];
-  const g = new THREE.LatheGeometry(prof.map(([y, r]) => new THREE.Vector2(r, y)), 26);
-  g.scale(1, 1, 0.76);
-  g.computeVertexNormals();
-  const parts = [colourise(g, INDIGO, 0.04, 151)];
-  const band = new THREE.CylinderGeometry(0.140, 0.142, 0.034, 26, 1, true);
-  band.scale(1, 1, 0.76);
-  band.translate(0, 1.012, 0);
-  parts.push(colourise(band, shade(INDIGO, 0x1e2a30, 0.25), 0.02, 152));
-  const fly = new THREE.BoxGeometry(0.013, 0.068, 0.0035);
-  fly.translate(0, 0.945, 0.1055);
-  parts.push(colourise(fly, shade(INDIGO, 0x1e2a30, 0.30), 0, 153));
-  for (const sx of [-1, 1]) {
-    const slit = new THREE.BoxGeometry(0.050, 0.007, 0.003);
-    slit.rotateZ(sx * -0.35);
-    slit.rotateY(sx * 0.55);
-    slit.translate(sx * 0.098, 0.952, 0.0845);
-    parts.push(colourise(slit, PALETTE.reedDark, 0, 154));
-    const bp = new THREE.BoxGeometry(0.052, 0.058, 0.004);
-    bp.rotateY(sx * -0.15);
-    bp.translate(sx * 0.060, 0.945, -0.1025);
-    parts.push(colourise(bp, shade(INDIGO, 0x1e2a30, 0.18), 0.02, 155));
-  }
-  const grp = new THREE.Group();
-  grp.add(new THREE.Mesh(mergeGeos(parts), km.denim));
-  const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.005, 12).rotateX(Math.PI / 2).translate(0, 1.012, 0.1075), km.metal);
-  grp.add(btn);
-  return grp;
-}
-
-// Layered sneaker (record: outsole / midsole / knit upper / toe cap /
-// heel counter / tongue / 4 lace bars / collar), sole bottom at local 0.
-function buildSneaker(km) {
   const parts = [];
-  const sole = ellipsoid(0.052, 0.016, 0.135);
-  sole.translate(0, 0.016, 0.028);
-  parts.push(colourise(sole, 0xe8e8e2, 0.02, 131));
-  const mid = ellipsoid(0.053, 0.010, 0.136);
-  mid.translate(0, 0.036, 0.028);
-  parts.push(colourise(mid, 0xf2f2ee, 0.02, 132));
-  const upper = ellipsoid(0.048, 0.037, 0.117);
-  upper.translate(0, 0.064, 0.016);
-  parts.push(colourise(upper, SHOE_GREY, 0.03, 133));
-  const toe = ellipsoid(0.046, 0.025, 0.050);
-  toe.translate(0, 0.050, 0.082);
-  parts.push(colourise(toe, shade(SHOE_GREY, 0xffffff, 0.25), 0.02, 134));
-  const heel = ellipsoid(0.046, 0.033, 0.040);
-  heel.translate(0, 0.062, -0.052);
-  parts.push(colourise(heel, shade(SHOE_GREY, 0x1e2a30, 0.18), 0.02, 135));
-  const tongue = new THREE.BoxGeometry(0.030, 0.052, 0.011);
-  tongue.rotateX(-0.42);
-  tongue.translate(0, 0.096, 0.026);
-  parts.push(colourise(tongue, shade(SHOE_GREY, 0x1e2a30, 0.08), 0.02, 136));
-  for (let l = 0; l < 4; l++) {
-    const lace = new THREE.BoxGeometry(0.037, 0.0055, 0.010);
-    lace.rotateX(-0.42);
-    lace.translate(0, 0.090 - l * 0.0075, 0.042 + l * 0.0115);
-    parts.push(colourise(lace, 0xf2f2ee, 0, 137));
+  const add = (geo, hex) => parts.push(colourise(geo, hex));
+  // Chimney (brass under its soot shell) + collar flare + disc.
+  add(new THREE.CylinderGeometry(0.028, 0.038, 0.028, 12).translate(0, -0.172, 0), PALETTE.brass);
+  add(new THREE.CylinderGeometry(0.052, 0.040, 0.024, 12).translate(0, -0.198, 0), PALETTE.brass);
+  add(new THREE.CylinderGeometry(0.060, 0.060, 0.006, 12).translate(0, -0.213, 0), PALETTE.brass);
+  // Bail lugs at the font, where the wire ends.
+  for (const sx of [-1, 1]) {
+    add(new THREE.BoxGeometry(0.012, 0.022, 0.012).translate(sx * 0.086, -0.415, 0), PALETTE.brass);
   }
-  const collar = new THREE.TorusGeometry(0.0335, 0.008, 8, 18);
-  collar.rotateX(Math.PI / 2);
-  collar.translate(0, 0.099, -0.008);
-  parts.push(colourise(collar, shade(SHOE_GREY, 0x1e2a30, 0.30), 0.02, 138));
-  return new THREE.Mesh(mergeGeos(parts), km.shoe);
+  // Fuel font: a lathed bowl, wide and low.
+  {
+    const pts = [
+      [0.030, -0.413], [0.062, -0.428], [0.086, -0.452],
+      [0.090, -0.466], [0.080, -0.484], [0.062, -0.492],
+    ].map(([r, y]) => new THREE.Vector2(r, y));
+    add(new THREE.LatheGeometry(pts, 16), PALETTE.brass);
+  }
+  add(new THREE.CylinderGeometry(0.094, 0.096, 0.010, 14).translate(0, -0.497, 0), PALETTE.brass);
+  const brassMesh = new THREE.Mesh(mergeGeos(parts), km.brass);
+  g.add(brassMesh);
+  // Soot-blackened cap over the chimney's upper half + the cap ring.
+  const sootCap = new THREE.Mesh(new THREE.CylinderGeometry(0.0295, 0.0360, 0.020, 12).translate(0, -0.179, 0), km.soot);
+  g.add(sootCap);
+  const capRing = new THREE.Mesh(new THREE.TorusGeometry(0.010, 0.0032, 6, 14).translate(0, -0.148, 0), km.brass);
+  g.add(capRing);
+  // The dent: a small dark flattened inset low on the font's front.
+  const dent = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 8, 6).scale(1, 0.7, 0.45).translate(0.020, -0.460, 0.082), km.soot);
+  g.add(dent);
+  // The filler cap (details panel five): a small dark-brass screw cap
+  // on the font's front shoulder, left of the dent — where he tops the
+  // oil up, thumb-polished on its rim.
+  const filler = new THREE.Mesh(new THREE.CylinderGeometry(0.0155, 0.0175, 0.009, 14).rotateX(1.15).translate(-0.026, -0.447, 0.076), km.brass);
+  g.add(filler);
+  const fillerKnob = new THREE.Mesh(new THREE.SphereGeometry(0.006, 10, 8).translate(-0.026, -0.443, 0.082), km.polishedBrass);
+  g.add(fillerKnob);
+  // Lift tubes: curved brass arms bowing out past the globe.
+  for (const sx of [-1, 1]) {
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(sx * 0.052, -0.210, 0),
+      new THREE.Vector3(sx * 0.104, -0.320, 0),
+      new THREE.Vector3(sx * 0.088, -0.435, 0));
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 0.0075, 8), km.brass);
+    g.add(tube);
+  }
+  // The globe: a bulbous glass, widest at its middle (the sheet's
+  // glass is a globe, not a cylinder), warm-lit material.
+  const glass = new THREE.Mesh(new THREE.SphereGeometry(0.089, 18, 14).scale(1, 0.85, 1).translate(0, -0.345, 0), km.warm);
+  g.add(glass);
+  // The X brace across the globe's face (thin dark-brass wire,
+  // standing slightly proud of the glass like the real guard frame).
+  for (const rz of [0.62, -0.62]) {
+    const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.0028, 0.0028, 0.135, 6).rotateZ(rz).translate(0, -0.345, 0.080), km.brass);
+    g.add(wire);
+  }
+  // The bail: polished brass wire (his thumb has brightened it — the
+  // one bright metal on him), a tall arch from font lug to font lug
+  // through the grip point. Kept as its own mesh + curve: it is the
+  // grip surface verify-design.mjs samples.
+  const bailCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.084, -0.400, 0), new THREE.Vector3(-0.088, -0.230, 0),
+    new THREE.Vector3(-0.072, -0.070, 0), new THREE.Vector3(0, 0.004, 0),
+    new THREE.Vector3(0.072, -0.070, 0), new THREE.Vector3(0.088, -0.230, 0),
+    new THREE.Vector3(0.084, -0.400, 0),
+  ]);
+  const bail = new THREE.Mesh(new THREE.TubeGeometry(bailCurve, 32, 0.0045, 8), km.polishedBrass);
+  g.add(bail);
+  g.userData.bail = bail;
+  g.userData.bailCurve = bailCurve;
+  g.userData.bailTube = 0.0045;
+  return g;
 }
 
-// One leg: jeans sweep (record profile: thigh peak -> knee -> calf ->
-// ankle) + double cuff folds + sneaker, in hip-local space.
-const LEG_PROFILE_V3 = [
-  { t: 0, r: 0.080 }, { t: 0.10, r: 0.087 }, { t: 0.28, r: 0.073 },
-  { t: 0.47, r: 0.057 }, { t: 0.62, r: 0.061 }, { t: 0.82, r: 0.046 }, { t: 1, r: 0.036 },
-];
+// The axe: handle, steel head, wedge. Origin at the grip point, handle
+// along +Y (butt below the fist, head above).
+function buildAxe(km) {
+  const g = new THREE.Group();
+  const handle = new THREE.Mesh(
+    colourise(new THREE.CylinderGeometry(0.0155, 0.0170, 0.30, 10).translate(0, 0.05, 0),
+      shade(PALETTE.hatBrown, PALETTE.sand, 0.18)), km.toon);
+  g.add(handle);
+  g.userData.handle = handle;
+  const steel = new THREE.MeshStandardMaterial({ color: 0x8d99a4, roughness: 0.42, metalness: 0.85 });
+  withRim(steel, 0.3, 0.45);
+  const headParts = [];
+  const poll = new THREE.BoxGeometry(0.030, 0.052, 0.034); poll.translate(-0.026, 0.176, 0);
+  headParts.push(colourise(poll, 0x8d99a4));
+  const blade = new THREE.BoxGeometry(0.052, 0.088, 0.010); blade.translate(0.020, 0.168, 0);
+  headParts.push(colourise(blade, 0x9fb0bc));
+  const edge = new THREE.BoxGeometry(0.010, 0.092, 0.004); edge.translate(0.048, 0.168, 0);
+  headParts.push(colourise(edge, 0xd7e6ee));
+  const head = new THREE.Mesh(mergeGeos(headParts), steel);
+  g.add(head);
+  const wedge = new THREE.Mesh(
+    colourise(new THREE.BoxGeometry(0.020, 0.008, 0.020).translate(0, 0.203, 0), shade(PALETTE.hatBrown, PALETTE.sand, 0.3)), km.toon);
+  g.add(wedge);
+  return g;
+}
+
+// ---------------------------------------------------------------- legs & boots
+// Work trousers under the coat hem, and the boots (brief §4): leather
+// scuffed PALE at the toes from rock and shingle, the LEFT boot laced
+// with a rust-red cord standing in for a lace that snapped years ago.
+function paintScuff(geo, hex) {
+  const pos = geo.attributes.position;
+  const col = new Float32Array(pos.count * 3);
+  const base = new THREE.Color(hex);
+  const pale = new THREE.Color(shade(hex, PALETTE.sand, 0.55));
+  for (let i = 0; i < pos.count; i++) {
+    const t = smooth01(0.030, 0.085, pos.getZ(i)) * smooth01(0.075, 0.030, pos.getY(i));
+    const c = base.clone().lerp(pale, t * 0.75);
+    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return geo;
+}
+
+function buildBoot(km, side) {
+  const g = new THREE.Group();
+  g.rotation.y = side * 0.46; // toes out (likeness pass): the sheet's boots angle out hard — the drawn footprint is ~0.25 m wide in front view
+  const bootCol = new THREE.Color(PALETTE.hatBrown).multiplyScalar(0.78).getHex();
+  const parts = [];
+  const sole = ellipsoid(0.062, 0.014, 0.140, 16, 10); sole.translate(0, 0.014, 0.028);
+  parts.push(colourise(sole, shade(bootCol, 0x000000, 0.3)));
+  const upper = ellipsoid(0.062, 0.036, 0.124, 18, 12); upper.translate(0, 0.052, 0.018);
+  parts.push(paintScuff(upper, bootCol));
+  const toe = ellipsoid(0.064, 0.026, 0.056, 16, 10); toe.translate(0, 0.042, 0.092);
+  parts.push(paintScuff(toe, bootCol));
+  const heel = new THREE.BoxGeometry(0.052, 0.030, 0.042); heel.translate(0, 0.015, -0.066);
+  parts.push(colourise(heel, shade(bootCol, 0x000000, 0.25)));
+  const shaft = new THREE.CylinderGeometry(0.058, 0.062, 0.20, 14); shaft.translate(0, 0.185, -0.002);
+  parts.push(colourise(shaft, bootCol));
+  const boot = new THREE.Mesh(mergeGeos(parts), km.toon);
+  g.add(boot);
+  // Laces: four cross bars up the shaft front. HIS LEFT boot (side +1)
+  // wears the rust-red replacement cord; the right boot keeps its dark
+  // leather lace (the sheets drew both red — the brief says one).
+  const laceHex = side > 0 ? PALETTE.rustLining : shade(PALETTE.hatBrown, 0x000000, 0.35);
+  for (let i = 0; i < 4; i++) {
+    const lace = new THREE.Mesh(
+      colourise(new THREE.BoxGeometry(0.036, 0.005, 0.006), laceHex), km.toon);
+    lace.position.set(0, 0.125 + i * 0.032, 0.0415);
+    lace.rotation.z = (i % 2 ? -1 : 1) * 0.18;
+    g.add(lace);
+  }
+  return g;
+}
+
 function buildLeg(km, side) {
   const group = new THREE.Group();
-  const path = [[0, 0, 0], [side * 0.004, -0.40, 0.008], [0, -0.80, 0.016]];
-  const sweep = sweepPath(path, LEG_PROFILE_V3, { rings: 16, radial: 20 });
-  colourise(sweep, INDIGO, 0.04, 141);
-  const parts = [sweep];
-  for (let c = 0; c < 2; c++) {
-    const cuff = new THREE.TorusGeometry(0.0395, 0.006, 8, 18);
-    cuff.rotateX(Math.PI / 2);
-    cuff.translate(0, -0.772 - c * 0.021, 0.016);
-    parts.push(colourise(cuff, shade(INDIGO, 0xffffff, 0.10), 0.02, 142));
-  }
-  group.add(new THREE.Mesh(mergeGeos(parts), km.denim));
-  const shoe = buildSneaker(km);
-  shoe.position.set(0, -0.90, 0.016);
-  group.add(shoe);
-  return { group };
+  const trouser = shade(PALETTE.hatBrown, PALETTE.oilcloth, 0.30);
+  const cloth = sweepPath(
+    [[0, 0, 0], [side * 0.004, -0.45, 0.008], [0, -0.80, 0.014]],
+    prof([[0, 0.088], [0.10, 0.094], [0.28, 0.080], [0.47, 0.066], [0.62, 0.076], [0.82, 0.066], [1, 0.060]]), { rings: 16, radial: 14 });
+  group.add(new THREE.Mesh(colourise(fixSweep(cloth), trouser, 0.03, 59 + side), km.toon));
+  const boot = buildBoot(km, side);
+  boot.position.y = -0.92;
+  group.add(boot);
+  return group;
 }
 
-// ---------------------------------------------------------------- keeper assembly
-export function createKeeper(textures) {
-  const mats = makeMats(textures || {}); // lantern + axe keep their proven materials
-  const km = makeKeeperMats();
+// ---------------------------------------------------------------- assembly
+export function createKeeper(textures = {}) {
+  const km = makeKeeperMats(textures);
   const group = new THREE.Group();
   const body = new THREE.Group();
   group.add(body);
 
-  // Head: pivot at the neck joint so stabilise rotates around the neck.
+  body.add(buildNeckAndTorso(km));
+  const skirt = buildSkirt(km);
+  body.add(skirt);
+  const coil = buildCoil(km);
+  body.add(coil);
+
+  // Head: skull + face + hair + hat on the neck pivot.
   const headPivot = new THREE.Group();
-  headPivot.position.set(0, HEAD_PIVOT_Y, 0);
+  headPivot.position.y = HEAD_PIVOT_Y;
   const headLocal = HEAD_CY - HEAD_PIVOT_Y;
-  const skull = new THREE.Mesh(sculptHeadGeometry(), km.skinHead);
+  const skull = new THREE.Mesh(sculptHeadGeometry(), km.head);
   skull.position.y = headLocal;
+  headPivot.add(skull);
   const face = buildFace(km);
   face.position.y = headLocal;
-  const hair = new THREE.Mesh(buildHairGeo(), km.hair);
+  headPivot.add(face);
+  const hair = new THREE.Mesh(buildHairGeo(), km.toon);
   hair.position.y = headLocal;
-  headPivot.add(skull, face, hair);
+  headPivot.add(hair);
+  const hat = buildHat(km);
+  // Likeness pass: the brim plane (hat-local +0.030) must land at
+  // head-local +0.090 — the sheet's brim rides just above the brow
+  // line, with the tall dome above it (crown top at head-local
+  // +0.261, total stack 1.861 m as measured).
+  hat.position.y = headLocal + 0.060;
+  headPivot.add(hat);
   body.add(headPivot);
 
-  // Neck + trapezius slopes + Adam's apple (record: slight 喉结).
-  const neckParts = [buildNeckGeo()];
-  for (const sx of [-1, 1]) {
-    const trap = ellipsoid(0.058, 0.024, 0.042);
-    trap.rotateZ(sx * -0.35);
-    trap.translate(sx * 0.052, 1.488, -0.006);
-    neckParts.push(colourise(trap, PALETTE.skin, 0.02, 52));
-  }
-  const apple = ellipsoid(0.010, 0.008, 0.0045);
-  apple.translate(0, 1.540, 0.0465);
-  neckParts.push(colourise(apple, PALETTE.skin, 0.02, 53));
-  body.add(new THREE.Mesh(mergeGeos(neckParts), km.skin));
-
-  // Torso + jeans top: the contemporary outfit.
-  body.add(buildTorso(km));
-  body.add(buildJeansTop(km));
-
-  // Arms. Right arm hangs slightly raised so the lantern clears the hem.
-  // FIST REWORK: both hands end in sculpted fists centred on the grip
-  // pocket, and the tools are placed on the pocket (below).
-  const armL = buildArm(km, -1, 'axe'); // left fist grips the axe (+ watch)
-  const armR = buildArm(km, 1, 'lantern'); // right fist hook-grips the lantern bail
-  armL.group.position.set(-SHOULDER_X, 1.430, 0);
-  armR.group.position.set(SHOULDER_X, 1.430, 0);
+  // Arms: rig.armL = AXE arm at +X (his left: patch, ring);
+  //       rig.armR = LANTERN arm at -X (his right: palm scar).
+  const armL = buildArm(km, +1, 'axe');
+  armL.group.position.set(SHOULDER_X, SHOULDER_Y, 0);
+  armL.group.rotation.z = 0.115; // A-line hang (likeness pass): the sheet's fists ride at ±0.36-0.38 m — the arms fall well away from the coat
+  body.add(armL.group);
+  const armR = buildArm(km, -1, 'lantern');
+  armR.group.position.set(-SHOULDER_X, SHOULDER_Y, 0);
   armR.group.rotation.x = -0.25;
-  body.add(armL.group, armR.group);
+  armR.group.rotation.z = -0.115;
+  body.add(armR.group);
 
-  // Lantern: the pivot sits ON the right fist's grip pocket, and the
-  // bail apex (lantern-local +0.055 x scale 0.93 = +0.051) lands exactly
-  // on it — the wire passes through the closed fist and the lamp hangs
-  // below it. poseKeeper swings the pivot around the fist, as held.
+  // Stance (likeness pass): the sheet's boots plant at ±0.20 m, wider
+  // than the hips — legs splay ~4.6° from the hip (rotation.z survives
+  // poseKeeper, which only drives rotation.x).
+  const legL = buildLeg(km, -1); legL.position.set(-HIP_X, HIP_Y, 0); legL.rotation.z = -0.105; body.add(legL);
+  const legR = buildLeg(km, +1); legR.position.set(HIP_X, HIP_Y, 0); legR.rotation.z = 0.105; body.add(legR);
+
+  // Lantern: pivot at the lantern fist's grip pocket; the rebuilt
+  // lantern's origin IS its bail apex (the grip point), at true
+  // measured size — no rig scale, no offset.
   const lanternPivot = new THREE.Group();
   lanternPivot.position.set(armR.wrist.x, armR.wrist.y + GRIP_CY, armR.wrist.z + GRIP_CZ);
-  lanternPivot.scale.setScalar(0.93);
-  const lantern = buildLantern(mats);
-  lantern.position.y = -0.051; // bail apex in the gripping fist
+  const lantern = buildLantern(km);
   lanternPivot.add(lantern);
+  // The lantern is a LIGHT (manual 7.1: every pool of light has a
+  // registered source; 7.4: the night's brightness comes from point
+  // sources, not ambient). Round 1's keeper carried a lamp that lit
+  // nothing. Warm pool, palette lampWarm, seated at the glass centre;
+  // it rides lanternPivot, so the existing swing draws its arc of
+  // light (brief §2: the swinging lantern is the strongest dynamic
+  // silhouette — at night, this is it). Fuel-driven radius is the
+  // manual's full form and is logged as next-round debt in
+  // SPEC-APPLIED §⑤; this round ships the constant grade.
+  const lampLight = new THREE.PointLight(PALETTE.lampWarm, 2.0, 8.5, 2);
+  lampLight.position.set(0, -0.345, 0); // the rebuilt globe's centre
+  lanternPivot.add(lampLight);
   armR.group.add(lanternPivot);
 
-  // Axe, gripped in the left fist: origin on the grip pocket, head
-  // tilted forward (blade out/down-forward), butt kicked slightly
-  // outward so the short tail clears the thigh. The fist was
-  // basis-rotated onto this same AXE_TILT haft direction in buildHand.
-  const axe = buildAxe(mats);
+  // Axe: origin on the axe fist's grip pocket, tilt shared with the fist.
+  const axe = buildAxe(km);
   axe.position.set(armL.wrist.x, armL.wrist.y + GRIP_CY, armL.wrist.z + GRIP_CZ);
   axe.rotation.set(...AXE_TILT);
   armL.group.add(axe);
 
-  // Legs.
-  const legL = buildLeg(km, -1);
-  const legR = buildLeg(km, 1);
-  legL.group.position.set(-HIP_X, HIP_Y, 0);
-  legR.group.position.set(HIP_X, HIP_Y, 0);
-  body.add(legL.group, legR.group);
+  // OUTLINE PASS: hulls go on last, over the finished figure (they
+  // share geometry and local transforms, so posing carries them).
+  addKeeperOutline(group, km);
 
-  // No coat skirt in the modern outfit: poseKeeper's skirt spring keeps
-  // its contract field as an empty waist pivot (nothing visual to swing).
-  const skirt = new THREE.Group();
-  skirt.position.y = 0.98;
-  body.add(skirt);
-
-  const rig = {
-    group, body, headPivot, armL: armL.group, armR: armR.group,
-    legL: legL.group, legR: legR.group, skirt, lanternPivot, axe,
-    position: group.position, pos: group.position, // .pos aliases .position (shots.js place() uses .pos)
-    species: 'keeper', phase: 0, pose: 'idle',
+  return {
+    group, body, headPivot,
+    armL: armL.group, armR: armR.group, legL, legR,
+    skirt, lanternPivot, axe,
+    position: group.position, pos: group.position,
+    species: 'keeper',
+    phase: Math.random() * 9, pose: 'idle',
     swingT: -1, buildT: -1, hitFlash: 0, lanternSwing: 0, swingHitDone: false,
     hp: 100, _skirtX: 0, _skirtV: 0,
-    _flashMats: [km.skin, km.skinHead, km.hair, km.jacket, km.denim, km.tee, km.shoe],
+    _flashMats: km.flash,
+    // Verification handles (verify-design.mjs): the actual grip surfaces.
+    gripTest: {
+      axeFist: armL.hand.userData.fist, axeHandle: axe.userData.handle,
+      lanternFist: armR.hand.userData.fist, lanternBail: lantern.userData.bail,
+      lanternBailCurve: lantern.userData.bailCurve, lanternBailTube: lantern.userData.bailTube,
+    },
+    coil, headMesh: skull, lantern,
   };
-  return rig;
 }
+
 // ---------------------------------------------------------------- crab
 export function createCrab() {
   const mats = makeMats({});

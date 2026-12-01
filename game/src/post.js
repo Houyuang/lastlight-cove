@@ -54,10 +54,10 @@ export function createPost(renderer, width, height) {
       c += texture2D(bloom, vUv).rgb * 0.5;
       // tonemap：ACES 近似（场景渲进 RT，renderer.toneMapping 不作用于此，必须在链内做）
       c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
-      // 暗角 + 颗粒放最后（收尾统一，不冒充质感）
+      // 暗角收尾。颗粒已按手册 1.9 移出交付链（修正轮）：颗粒是清晰度之敌，
+      // 不许以「调低剂量」代替移除——本链节点清单里不再有噪点节点。
       float d = distance(vUv, vec2(0.5));
       c *= 1.0 - vignette * smoothstep(0.45, 0.85, d) * 1.4; // 暗角
-      c += (hash(vUv * 913.0 + fract(time) * 7.0) - 0.5) * 0.03; // 颗粒
       c = mix(c, vec3(1.0), hitFlash * 0.6); // 受击闪帧
       c = pow(clamp(c, 0.0, 1.0), vec3(0.4545)); // 线性 -> sRGB（render target 存的是线性值）
       gl_FragColor = vec4(c, 1.0); }`, compU);

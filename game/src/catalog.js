@@ -1,16 +1,22 @@
 // Catalog — all descriptor data: species profiles, builds, gatherables, keeper palette.
 // Species profile tables are deliberately different row-by-row (no recoloured clones).
 export const KEEPER_PROFILE = {
-  height: 1.78, coat: 'oilcloth', hat: 'wide-brim',
-  torsoSZ: 0.64, pelvisSZ: 0.70,
-  deltoid: [0.068, 0.062, 0.066],
+  // DESIGN BUILD (2026-12-02): spec row for the redesigned keeper —
+  // keeper-redesign-design/DESIGN-BRIEF.md is the authority. 6.5-head
+  // stocky proportion (brief §5), long weathered face, oilcloth coat.
+  height: 1.78, heads: 6.5,
+  torsoSZ: [[0, 0.176, 0.137], [0.3, 0.166, 0.129], [0.55, 0.172, 0.134], [0.8, 0.184, 0.144], [1, 0.150, 0.117]],
+  pelvisSZ: [[0, 0.180, 0.140], [0.5, 0.192, 0.150], [1, 0.208, 0.162]],
   limbProfiles: {
-    upperArm: { len: 0.30, frames: [[0, 0.052, 0.048], [0.06, 0.062, 0.055], [0.30, 0.048, 0.044], [0.62, 0.042, 0.038], [1.0, 0.036, 0.034]] },
-    forearm: { len: 0.28, frames: [[0, 0.042, 0.038], [0.30, 0.046, 0.042], [0.62, 0.038, 0.034], [1.0, 0.032, 0.030]] },
-    thigh: { len: 0.42, frames: [[0, 0.075, 0.068], [0.06, 0.082, 0.074], [0.30, 0.070, 0.062], [0.62, 0.056, 0.050], [1.0, 0.048, 0.044]] },
-    shin: { len: 0.40, frames: [[0, 0.052, 0.048], [0.30, 0.062, 0.058], [0.62, 0.044, 0.040], [1.0, 0.036, 0.033]] },
+    upperArm: { len: 0.30, radii: [[0, 0.066], [0.5, 0.049], [1, 0.043]] },
+    forearm: { len: 0.34, radii: [[0, 0.043], [0.6, 0.0395], [1, 0.036]] },
+    thigh: { len: 0.47, radii: [[0, 0.088], [0.45, 0.058], [1, 0.047]] },
+    shin: { len: 0.45, radii: [[0, 0.047], [0.5, 0.062], [1, 0.038]] },
   },
-  skull: { jawTaper: 0.28, backTaper: 0.34, chinPush: 0.03 },
+  skull: { jawTaper: 0.085, backTaper: 0.16, chinPush: 0.025 },
+  deltoid: [0.076, 0.057, 0.070],
+  coil: { w: 0.22, h: 0.29, centreY: 1.30 },
+  lantern: { w: 0.12, h: 0.27 },
 };
 export const SPECIES = {
   crab: {

@@ -298,11 +298,26 @@ function applyGrade(grade) {
   sun.intensity = grade.sunI * (night ? 2.0 : 1);
   hemi.color.setHex(grade.hemi);
   hemi.groundColor.setHex(grade.fog);
-  // 夜/黄昏提亮（收尾实测夜 48.9、黄昏前景塌成一色）：半球光是地面主光，
-  // 夜 1.5→1.9、黄昏 1.5→2.0，环境光夜 ×1.6、黄昏 ×1.2；grade 表本身不动。
-  hemi.intensity = night ? 1.9 : dusk ? 2.2 : 1.5;
+  // 夜（修正轮，COLOR_SCRIPT night 行）：旧口径半球 1.9 + 环境 ×1.6 的平摊提亮把夜
+  // 洗成灰绿（实测饱和 0.352）——反转：半球夜 0.55、环境夜 ×0.55，夜的亮由方向月光
+  // （grade.sun = 0xbcccff，×2 = 1.4，有方向有影）与火/提灯/信标的局部光池承担。
+  // 黄昏口径不变（半球 2.2、环境 ×1.2）。
+  hemi.intensity = night ? 0.55 : dusk ? 2.2 : 1.5;
   amb.color.setHex(grade.amb);
-  amb.intensity = grade.ambI * (night ? 1.6 : dusk ? 1.2 : 1);
+  amb.intensity = grade.ambI * (night ? 0.55 : dusk ? 1.2 : 1);
+  // 海面进色彩脚本：水色对与日/月 glint 全部由 grade 驱动（此前 water uniforms
+  // 从未被 grade 碰过，全时段同一套色，是夜帧脱脚本的一处实漏）。
+  water.uniforms.deep.value.setHex(grade.seaDeep);
+  water.uniforms.shallow.value.setHex(grade.seaShallow);
+  water.uniforms.sunColor.value.setHex(grade.sun);
+  water.uniforms.sunI.value = grade.sunI;
+  water.uniforms.sunDir.value.copy(sunDirection(grade));
+  // The ground is IN the colour script too (grade.groundTint): the
+  // terrain's albedo is multiplied per state — at night a blue-teal
+  // multiplier turns the day ground INTO the night ground instead of
+  // merely lighting it less (round 2: the until-now fixed ground was
+  // the night frame's largest desaturated mass).
+  terrain.material.color.setHex(grade.groundTint);
   // 黄昏再提（r3c 实测 89.8/0.520/9.1%：亮度近顶、饱和掉出 0.55、色块已过）：
   // 增益 ×1.15 撤掉（ACES 高光去饱和是饱和杀手，降增益把高光拉回、饱和回升）；
   // 暗角仍压 0.26→0.14（前景亮边）；饱和 ×1.15（grade sat 1.00→1.15，comp 层乘法提色度）。
