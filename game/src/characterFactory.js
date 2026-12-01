@@ -1,834 +1,1875 @@
-// Character factory — the keeper and the three threat species.
-//
-// ROUNDNESS IS THE HOUSE RULE for every living thing in this game (user's
-// standing order, 2026-12-01: "not sharp, not flat — like a person"). So:
-// limbs are swept tubes whose elliptical cross-section swells and relaxes
-// along the bone (biceps peak at 6% of the segment, calf at 30% — champion
-// craft study, item 1); heads are sculpted, not balls (jaw drawn in ~30%,
-// back of the skull ~35%, micro-geometry features 1-3 cm, item 4/5); bodies
-// are rounded volumes (lathe coat with a waist, ellipsoid shoulders); and
-// every character material is smooth-shaded MeshToonMaterial with a 3-step
-// gradient ramp and a Fresnel rim. No flatShading, no cones, no prisms on
-// anything alive — facets belong to rocks and terrain only.
+// characterFactory.js — LASTLIGHT COVE: keeper + three threat species.
+// Built from the design lock only (GDD, LOOK-LOCK, STYLE-LOCK v1.1, RECIPES):
+// every body is a round swept/lathe volume, three-step toon, one warm accent.
+// Single responsibility: build rigs and pose them. No sim, no input, no HUD.
 import * as THREE from '../vendor/three.module.min.js';
 import { PALETTE } from './palette.js';
 import { KEEPER_PROFILE, SPECIES } from './catalog.js';
-import { damp, phaseGait, attackEnvelope, hitEnvelope, makeSpring, headStabilise } from './animation.js';
+import { damp, dampAngle, attackEnvelope, hitEnvelope, headStabilise } from './animation.js';
 
-// Toon ramp: 3 steps starting at 0.62 so shadowed skin stays coloured, never
-// grey-black (craft doc §4.2). RedFormat data texture, nearest filtering.
-export const TOON_RAMP = (() => {
-  const data = new Uint8Array([158, 217, 255]);
-  const t = new THREE.DataTexture(data, 3, 1, THREE.RedFormat);
-  t.minFilter = THREE.NearestFilter; t.magFilter = THREE.NearestFilter;
+// ---------------------------------------------------------------- utilities
+function mulberry(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Catmull-Rom resample of a [{t, r}] profile into n rings (own code, standard math).
+function resampleProfile(keys, n) {
+  const out = [];
+  const N = keys.length;
+  for (let i = 0; i < n; i++) {
+    const t = N === 1 ? keys[0].t : keys[0].t + (keys[N - 1].t - keys[0].t) * (i / (n - 1));
+    let k = 0;
+    while (k < N - 2 && keys[k + 1].t < t) k++;
+    const A = keys[k], B = keys[k + 1];
+    const w = Math.min(1, Math.max(0, (t - A.t) / ((B.t - A.t) || 1)));
+    const P0 = keys[Math.max(0, k - 1)], P3 = keys[Math.min(N - 1, k + 2)];
+    const p0 = P0.r, p1 = A.r, p2 = B.r, p3 = P3.r;
+    const w2 = w * w, w3 = w2 * w;
+    const r = 0.5 * (2 * p1 + (p2 - p0) * w + (2 * p0 - 5 * p1 + 4 * p2 - p3) * w2 + (3 * p1 - p0 - 3 * p2 + p3) * w3);
+    out.push({ t, r: Math.max(0.004, r) });
+  }
+  return out;
+}
+
+// Sweep an elliptical section along a polyline path.
+// Section signature (STYLE-LOCK A2): front radius = side x 1.06, back = side x 0.98.
+function sweepPath(path, profile, { rings = 16, radial = 14, frontRef = null } = {}) {
+  const keys = resampleProfile(profile, rings);
+  const pts = path.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+  // Arc-length parameterisation (RECIPES R1: "用弧长参数放环"): u is the
+  // fraction of the total path length, so profile keys land at their R1 arc
+  // positions (a segment-parameter mapping misplaces peaks by up to 6%).
+  const segLens = [];
+  let totalLen = 0;
+  for (let i = 0; i < pts.length - 1; i++) { const l = pts[i + 1].distanceTo(pts[i]); segLens.push(l); totalLen += l; }
+  const front = frontRef ? new THREE.Vector3(...frontRef) : new THREE.Vector3(0, 0, 1);
+  const pos = [], uv = [], idx = [];
+  const centre = new THREE.Vector3(), tangent = new THREE.Vector3();
+  const side = new THREE.Vector3(), fwd = new THREE.Vector3();
+  for (let i = 0; i < rings; i++) {
+    const k = keys[i];
+    const u = Math.min(1, Math.max(0, k.t));
+    let d = u * totalLen, si = 0;
+    while (si < segLens.length - 1 && d > segLens[si]) { d -= segLens[si]; si++; }
+    const f = segLens[si] > 0 ? d / segLens[si] : 0;
+    centre.lerpVectors(pts[si], pts[si + 1], f);
+    tangent.subVectors(pts[si + 1], pts[si]).normalize();
+    side.crossVectors(tangent, front);
+    if (side.lengthSq() < 1e-6) side.set(1, 0, 0); else side.normalize();
+    fwd.crossVectors(side, tangent).normalize();
+    for (let j = 0; j <= radial; j++) {
+      const a = (j / radial) * Math.PI * 2;
+      const s = Math.sin(a), c = Math.cos(a);
+      const rr = c > 0 ? k.r * 1.06 : k.r * 0.98;
+      pos.push(
+        centre.x + side.x * k.r * s + fwd.x * rr * c,
+        centre.y + side.y * k.r * s + fwd.y * rr * c,
+        centre.z + side.z * k.r * s + fwd.z * rr * c,
+      );
+      uv.push(j / radial, u);
+    }
+  }
+  for (let i = 0; i < rings - 1; i++) {
+    for (let j = 0; j < radial; j++) {
+      const a = i * (radial + 1) + j, b = a + radial + 1;
+      idx.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+// Cylinder between two points (limbs, struts, tubes).
+function tubeBetween(a, b, r, radial = 8) {
+  const va = new THREE.Vector3(...a), vb = new THREE.Vector3(...b);
+  const dir = new THREE.Vector3().subVectors(vb, va);
+  const len = dir.length();
+  const g = new THREE.CylinderGeometry(r, r, len, radial, 1);
+  g.translate(0, len / 2, 0);
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  g.applyQuaternion(q);
+  g.translate(va.x, va.y, va.z);
+  return g;
+}
+
+// Paint a geometry with a base colour + deterministic +/-4% lightness jitter.
+function colourise(geo, hex, jitter = 0.04, seed = 7) {
+  const rng = mulberry(seed);
+  const col = new THREE.Color(hex);
+  const count = geo.attributes.position.count;
+  const arr = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const m = 1 + (rng() * 2 - 1) * jitter;
+    arr[i * 3] = Math.min(1, col.r * m);
+    arr[i * 3 + 1] = Math.min(1, col.g * m);
+    arr[i * 3 + 2] = Math.min(1, col.b * m);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+
+// Merge indexed geometries that share position/normal/color/uv.
+function mergeGeos(list) {
+  let vTotal = 0, iTotal = 0;
+  const norm = list.map((g) => {
+    const gg = g.index ? g : g.toNonIndexed();
+    if (!gg.attributes.uv) {
+      const n = gg.attributes.position.count;
+      gg.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(n * 2), 2));
+    }
+    if (!gg.attributes.color) {
+      const n = gg.attributes.position.count;
+      gg.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+    }
+    if (!gg.attributes.normal) gg.computeVertexNormals();
+    vTotal += gg.attributes.position.count;
+    iTotal += gg.index.count;
+    return gg;
+  });
+  const pos = new Float32Array(vTotal * 3);
+  const nor = new Float32Array(vTotal * 3);
+  const col = new Float32Array(vTotal * 3);
+  const uv = new Float32Array(vTotal * 2);
+  const idx = new Uint32Array(iTotal);
+  let vo = 0, io = 0;
+  for (const g of norm) {
+    const n = g.attributes.position.count;
+    pos.set(g.attributes.position.array, vo * 3);
+    nor.set(g.attributes.normal.array, vo * 3);
+    col.set(g.attributes.color.array, vo * 3);
+    uv.set(g.attributes.uv.array, vo * 2);
+    const src = g.index.array;
+    for (let i = 0; i < src.length; i++) idx[io + i] = src[i] + vo;
+    vo += n; io += src.length;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  return out;
+}
+
+// ---------------------------------------------------------------- materials
+const GRADIENT = (() => {
+  const t = new THREE.DataTexture(new Uint8Array([140, 204, 255]), 3, 1, THREE.RedFormat);
+  t.minFilter = THREE.NearestFilter;
+  t.magFilter = THREE.NearestFilter;
+  t.generateMipmaps = false;
   t.needsUpdate = true;
   return t;
 })();
-// Fresnel rim injected into a toon material: the edge of a living thing
-// catches its theme light, which is what separates it from the scenery.
-export function toonify(mat, rimHex, rimStrength = 0.6) {
-  mat.gradientMap = TOON_RAMP;
+
+// Warm-white rim light, STYLE-LOCK M2: #FFD9A0 / 0.50 / 2.5.
+function withRim(mat) {
   mat.onBeforeCompile = (sh) => {
-    sh.uniforms.rimColor = { value: new THREE.Color(rimHex) };
-    sh.uniforms.rimStrength = { value: rimStrength };
-    sh.vertexShader = 'varying vec3 vRimN; varying vec3 vRimV;\n' + sh.vertexShader.replace(
-      '#include <begin_vertex>',
-      `#include <begin_vertex>
-       vRimN = normalize(normalMatrix * normal);
-       vRimV = normalize(-(modelViewMatrix * vec4(position, 1.0)).xyz);`);
-    sh.fragmentShader = 'varying vec3 vRimN; varying vec3 vRimV;\nuniform vec3 rimColor; uniform float rimStrength;\n'
-      + sh.fragmentShader.replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-         totalEmissiveRadiance += rimColor * pow(1.0 - clamp(dot(normalize(vRimN), normalize(vRimV)), 0.0, 1.0), 2.0) * rimStrength;`);
+    sh.uniforms.uRimColor = { value: new THREE.Color('#FFD9A0') };
+    sh.uniforms.uRimStrength = { value: 0.5 };
+    sh.uniforms.uRimPower = { value: 2.5 };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWN; varying vec3 vWP;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWN = normalize(mat3(modelMatrix) * objectNormal);\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWN; varying vec3 vWP;\nuniform vec3 uRimColor; uniform float uRimStrength; uniform float uRimPower;')
+      .replace('#include <dithering_fragment>', 'vec3 Vv = normalize(cameraPosition - vWP);\nfloat fres = pow(1.0 - abs(dot(normalize(vWN), Vv)), uRimPower);\ngl_FragColor.rgb += uRimColor * fres * uRimStrength;\n#include <dithering_fragment>');
   };
-  mat.customProgramCacheKey = () => 'rim' + rimHex + '/' + rimStrength;
   return mat;
 }
-function toon(opts, rimHex, rimK) { return toonify(new THREE.MeshToonMaterial(opts), rimHex, rimK); }
 
-// Sweep a varying elliptical profile DOWNWARD from a joint: profile frames
-// are [t, rx, rz], t in 0..1 root -> tip, resampled with smoothstep so the
-// muscle peaks swell gradually. End rings pinch in so joints close roundly.
-export function sweptLimb(profile, radial = 12, rings = 14) {
-  const frames = profile.frames, len = profile.len;
-  const radiiAt = (t) => {
-    let i = 0;
-    while (i < frames.length - 2 && t > frames[i + 1][0]) i++;
-    const a = frames[i], b = frames[i + 1];
-    const u = Math.min(1, Math.max(0, (t - a[0]) / ((b[0] - a[0]) || 1)));
-    const s = u * u * (3 - 2 * u);
-    return [a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s];
+function makeMats(tex) {
+  const toon = withRim(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: GRADIENT }));
+  const leather = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.52, metalness: 0.04 });
+  const brass = new THREE.MeshStandardMaterial({ color: PALETTE.brass, roughness: 0.35, metalness: 0.7 });
+  const warm = new THREE.MeshBasicMaterial({ color: PALETTE.lampWarm });
+  const white = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const mats = { toon, leather, brass, warm, white };
+  if (tex && tex.oilcloth) {
+    const coatMap = tex.oilcloth.clone();
+    coatMap.repeat.set(2, 2);
+    coatMap.needsUpdate = true;
+    mats.coat = withRim(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: GRADIENT, map: coatMap }));
+  } else {
+    mats.coat = toon;
+  }
+  if (tex && tex.rope) {
+    const ropeMap = tex.rope.clone();
+    ropeMap.needsUpdate = true;
+    mats.rope = withRim(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: GRADIENT, map: ropeMap }));
+  } else {
+    mats.rope = toon;
+  }
+  return mats;
+}
+
+// Shade a hex toward another hex by k (0..1). Palette discipline: mix only, no new hues.
+function shade(hex, toward, k) {
+  const a = new THREE.Color(hex), b = new THREE.Color(toward);
+  return a.lerp(b, k).getHex();
+}
+
+// ---------------------------------------------------------------- keeper
+// SAMPLE-V3 PORT (2026-12-01, user decision): the keeper is rebuilt as a
+// contemporary young man per the SAMPLE-V3 text record — 7.5 head-body,
+// sculpted real face (brow / sockets / cheeks / jaw / chin + layered eyes +
+// ridge-tip-wing nose + volume lips), geometric short hair (cap + strand
+// clusters, side part), modern outfit (fitted jacket + white tee + jeans +
+// layered sneakers), three-segment fingers, Adam's apple, wrist watch.
+// Smooth PBR (MeshStandardMaterial, record roughness tiers + Fresnel rim);
+// the toon gradientMap no longer applies to the keeper. Built from the
+// SAMPLE-V3.md text record only — no sample code was read. The three
+// species below are untouched, as are poseKeeper / poseThreat.
+// Colours: PALETTE symbols first; outfit colours are the record's named
+// palette (slate grey / off-white / indigo / grey-white shoes); hair is the
+// record's verbatim #1E150F.
+const SLATE = 0x5b6470;      // record: slate grey (jacket)
+const OFFWHITE = 0xe8e2d4;   // record: off-white (white tee)
+const INDIGO = 0x2e405e;     // record: indigo (jeans)
+const SHOE_GREY = 0xb9bcbe;  // record: grey-white (sneaker knit)
+const HAIR_HEX = 0x1e150f;   // record verbatim: dark brown-black #1E150F
+const IRIS_HEX = 0x2e1c10;   // layered-eye implementation colour: deep brown iris
+
+// Dimensions: 7.5 head-body (record: 1.8086 m total / 0.2376 m head / 7.61;
+// ported at 1.80 / 0.24 / 7.50 so scene scale and pose anchors stay put).
+const TOTAL_H = 1.80;
+const HEAD_H = 0.24;
+const HEAD_RX = 0.0848;  // record head width 0.1695
+const HEAD_RY = HEAD_H / 2;
+const HEAD_RZ = 0.1017;  // record head depth 0.2034
+const CROWN_Y = TOTAL_H;
+const HEAD_CY = CROWN_Y - HEAD_RY;   // head centre height
+const HEAD_PIVOT_Y = 1.552;          // neck joint
+const SHOULDER_Y = 1.452;
+const SHOULDER_X = 0.172;
+const HIP_Y = 0.90;
+const HIP_X = 0.096;
+
+// Grip pocket in hand-local space: the point a held handle's axis passes
+// through. createKeeper places the axe shaft and the lantern bail apex
+// exactly on it, and buildHand centres the sculpted fist on it, so the
+// fist physically closes on the tool (RESCUE 2026-12-01: previously the
+// tools were placed near the hand but never in it — the axe floated
+// beside the arm and the palm slapped onto the lantern cap).
+const GRIP_CY = -0.115, GRIP_CZ = 0.034;
+// The axe's tilt in arm space (head forward, butt kicked out). Shared:
+// buildHand basis-rotates the axe fist onto this exact haft direction.
+const AXE_TILT = [0.28, 0, -0.06];
+
+function ellipsoid(rx, ry, rz, w = 24, h = 16) {
+  const g = new THREE.SphereGeometry(1, w, h);
+  g.scale(rx, ry, rz);
+  return g;
+}
+
+// Ellipsoid front-surface z at head-local (x, y). Used to seat the face pieces.
+function headSurfaceZ(x, y) {
+  const q = 1 - (x / HEAD_RX) ** 2 - (y / HEAD_RY) ** 2;
+  return q <= 0 ? 0 : HEAD_RZ * Math.sqrt(q);
+}
+
+function smooth01(a, b, x) {
+  const t = Math.min(1, Math.max(0, (x - a) / ((b - a) || 1)));
+  return t * t * (3 - 2 * t);
+}
+
+function gauss2(dx, dy, s) {
+  const q = (dx * dx + dy * dy) / (s * s);
+  return Math.exp(-q);
+}
+
+// ---------------------------------------------------------------- face texture
+// RESCUE (2026-12-01): the geometric dot-face (bead eyes, floating lid
+// slivers, blob brows) failed the magnified review. The features are now
+// PAINTED: a procedurally drawn canvas texture — sclera + iris + pupil +
+// lash line + shaped brows + lip colour + nose shading — in
+// equirectangular UV space. sculptHeadGeometry assigns the skull UVs
+// from the same projection, so feature placement is exact by
+// construction. Zero external assets: drawn at build time, PALETTE only.
+const FACE_TEX_W = 2048, FACE_TEX_H = 1024;
+
+// Head-local (x, y) on the face -> canvas pixel, via the equirectangular
+// projection of the ellipsoid direction (headSurfaceZ gives the surface).
+// Canvas y is flipped against texture v (CanvasTexture flipY): the row
+// for v is (1 - v) * H. Getting this wrong mirrors every feature about
+// the eye line — brows land on the cheeks (caught in lab review).
+function faceUV(x, y) {
+  const z = headSurfaceZ(x, y);
+  let dx = x / HEAD_RX, dy = y / HEAD_RY, dz = z / HEAD_RZ;
+  const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
+  const u = 0.5 + Math.atan2(dx, dz) / (Math.PI * 2);
+  const v = 0.5 - Math.asin(Math.max(-1, Math.min(1, dy))) / Math.PI;
+  return [u * FACE_TEX_W, (1 - v) * FACE_TEX_H];
+}
+
+function buildFaceTexture() {
+  const cv = document.createElement('canvas');
+  cv.width = FACE_TEX_W; cv.height = FACE_TEX_H;
+  const ctx = cv.getContext('2d');
+  const css = (hex) => new THREE.Color(hex).getStyle();
+  ctx.fillStyle = css(PALETTE.skin);
+  ctx.fillRect(0, 0, FACE_TEX_W, FACE_TEX_H);
+  // px-per-metre at face centre, sampled from the projection itself.
+  const [ax0] = faceUV(0, 0); const [ax1] = faceUV(0.02, 0);
+  const [, ay0] = faceUV(0, 0); const [, ay1] = faceUV(0, 0.02);
+  const MX = Math.abs(ax1 - ax0) / 0.02, MY = Math.abs(ay1 - ay0) / 0.02;
+  const ink = new THREE.Color(0x1e2a30);
+  const rgba = (c, a) => `rgba(${(c.r * 255) | 0},${(c.g * 255) | 0},${(c.b * 255) | 0},${a})`;
+  // Soft wash: blurred ellipse (rx, ry in metres of head-local space).
+  const wash = (x, y, rx, ry, hex, alpha, blurPx) => {
+    const [cx, cy] = faceUV(x, y);
+    ctx.save();
+    ctx.filter = `blur(${blurPx}px)`;
+    ctx.fillStyle = rgba(new THREE.Color(hex), alpha);
+    ctx.beginPath(); ctx.ellipse(cx, cy, rx * MX, ry * MY, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
   };
-  const pos = [], uv = [], idx = [];
-  for (let r = 0; r <= rings; r++) {
-    const t = r / rings;
-    const [rx, rz] = radiiAt(t);
-    const cap = r === 0 ? 0.6 : r === rings ? 0.35 : 1;
-    for (let s = 0; s <= radial; s++) {
-      const a = (s / radial) * Math.PI * 2;
-      pos.push(Math.cos(a) * rx * cap, -t * len, Math.sin(a) * rz * cap);
-      uv.push(s / radial, t);
-    }
-  }
-  for (let r = 0; r < rings; r++) for (let s = 0; s < radial; s++) {
-    const A = r * (radial + 1) + s, B = A + radial + 1;
-    idx.push(A, B, A + 1, B, B + 1, A + 1);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
-}
-// A tube of varying radius along a curve (heron neck, reed strips, rope
-// ends): rings ride the curve's Frenet frames, radius is a function of t.
-export function tubeAlongCurve(curve, radiusAt, segs = 14, radial = 8) {
-  const frames = curve.computeFrenetFrames(segs, false);
-  const pos = [], uv = [], idx = [];
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs, p = curve.getPointAt(t);
-    const N = frames.normals[i], B = frames.binormals[i], r = radiusAt(t);
-    for (let s = 0; s <= radial; s++) {
-      const a = (s / radial) * Math.PI * 2, co = Math.cos(a), si = Math.sin(a);
-      pos.push(p.x + r * (co * N.x + si * B.x), p.y + r * (co * N.y + si * B.y), p.z + r * (co * N.z + si * B.z));
-      uv.push(s / radial, t);
-    }
-  }
-  for (let i = 0; i < segs; i++) for (let s = 0; s < radial; s++) {
-    const A = i * (radial + 1) + s, Bp = A + radial + 1;
-    idx.push(A, Bp, A + 1, Bp, Bp + 1, A + 1);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
-}
-function ball(rx, ry, rz, mat, w = 18, h = 12) {
-  const m = new THREE.Mesh(new THREE.SphereGeometry(1, w, h), mat);
-  m.scale.set(rx, ry, rz);
-  m.castShadow = true;
-  return m;
-}
-
-// Sculpted head: a sphere re-carved — jaw drawn in by p.jawTaper, the back of
-// the skull by p.backTaper, chin pushed p.chinPush forward. Smooth normals
-// recomputed after the carve. Never a bare ball.
-export function sculptedHead(p, mat) {
-  const R = 0.115;
-  const g = new THREE.SphereGeometry(R, 24, 18);
-  const pos = g.attributes.position, v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    const ny = v.y / R;
-    if (ny < -0.12) {
-      const u = Math.min(1, (-ny - 0.12) / 0.88);
-      const k = 1 - p.jawTaper * u;
-      v.x *= k; v.z *= k * 0.55 + 0.45;
-      if (v.z > R * 0.4) v.z += p.chinPush * u * u; // chin carried forward
-    }
-    if (v.z < 0) {
-      const u = Math.min(1, -v.z / R);
-      v.z *= 1 - p.backTaper * u * u;
-    }
-    pos.setXYZ(i, v.x, v.y, v.z);
-  }
-  g.computeVertexNormals();
-  const mesh = new THREE.Mesh(g, mat);
-  mesh.scale.set(0.94, 1.06, 0.99);
-  mesh.castShadow = true;
-  return mesh;
-}
-// Micro-face, merged into the head group: 1-3 cm features that carry the
-// expression at portrait distance (craft study item 5) — flattened-sphere
-// eyes with lids implied by scale, capsule brows, a real nose volume, ears,
-// lips. Nothing painted on.
-export function microFace(head, mats) {
-  const eyeGeo = new THREE.SphereGeometry(0.0115, 10, 8);
-  for (const sx of [-1, 1]) {
-    const eye = new THREE.Mesh(eyeGeo, mats.dark);
-    eye.scale.set(1, 0.62, 0.5);
-    eye.position.set(sx * 0.041, 0.014, 0.103);
-    head.add(eye);
-    const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.0038, 0.026, 3, 6), mats.dark);
-    brow.rotation.z = Math.PI / 2 - sx * 0.12;
-    brow.position.set(sx * 0.042, 0.038, 0.104);
-    head.add(brow);
-    const ear = ball(0.012, 0.02, 0.008, mats.skin);
-    ear.position.set(sx * 0.104, -0.004, 0.0);
-    head.add(ear);
-  }
-  const nose = ball(0.0105, 0.019, 0.013, mats.skin);
-  nose.position.set(0, -0.013, 0.110);
-  head.add(nose);
-  const lips = ball(0.019, 0.0048, 0.007, mats.lip);
-  lips.position.set(0, -0.054, 0.0985);
-  head.add(lips);
-  return head;
-}
-// The keeper's hat: rounded dome, wide brim as a flattened torus, band, and
-// the chin cord hanging to a knot at the chest (construction card 7).
-function keeperHat(mats) {
-  const g = new THREE.Group();
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.132, 22, 12, 0, Math.PI * 2, 0, Math.PI * 0.52), mats.hat);
-  dome.scale.set(1.06, 1.14, 1.06);
-  dome.castShadow = true;
-  g.add(dome);
-  const brim = new THREE.Mesh(new THREE.TorusGeometry(0.148, 0.026, 8, 26), mats.hat);
-  brim.rotation.x = Math.PI / 2; brim.scale.set(1, 1, 0.38);
-  brim.position.y = 0.012;
-  g.add(brim);
-  const band = new THREE.Mesh(new THREE.TorusGeometry(0.133, 0.013, 6, 22), mats.scarf);
-  band.rotation.x = Math.PI / 2;
-  band.position.y = 0.026;
-  g.add(band);
-  const cordCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.125, 0.005, 0.03), new THREE.Vector3(-0.07, -0.125, 0.088),
-    new THREE.Vector3(0, -0.155, 0.102), new THREE.Vector3(0.07, -0.125, 0.088),
-    new THREE.Vector3(0.125, 0.005, 0.03)]);
-  const cord = new THREE.Mesh(new THREE.TubeGeometry(cordCurve, 16, 0.0045, 5), mats.rope);
-  g.add(cord);
-  const knot = ball(0.011, 0.011, 0.011, mats.rope, 10, 8);
-  knot.position.set(0, -0.158, 0.104);
-  g.add(knot);
-  return g;
-}
-// Hand lantern, built to card 13 in miniature: lathe oil pot, burner, onion
-// globe (transparent, warm emissive core inside), three guard wires, twin
-// air tubes, cap and bail. userData.core is the flame glass the game pulses.
-function handLantern(mats) {
-  const g = new THREE.Group();
-  const potProfile = [[0.001, 0], [0.045, 0.002], [0.052, 0.016], [0.030, 0.032], [0.016, 0.042]]
-    .map((p) => new THREE.Vector2(p[0], p[1]));
-  const pot = new THREE.Mesh(new THREE.LatheGeometry(potProfile, 14), mats.brass);
-  g.add(pot);
-  const globeProfile = [[0.016, 0.040], [0.034, 0.062], [0.037, 0.085], [0.026, 0.112], [0.013, 0.126]]
-    .map((p) => new THREE.Vector2(p[0], p[1]));
-  const globe = new THREE.Mesh(new THREE.LatheGeometry(globeProfile, 14), mats.glass);
-  g.add(globe);
-  const core = ball(0.011, 0.02, 0.011, mats.core, 10, 8);
-  core.position.y = 0.072;
-  g.add(core);
-  g.userData.core = core;
-  for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * Math.PI * 2;
-    const wire = new THREE.Mesh(new THREE.TorusGeometry(0.039, 0.0018, 4, 12, Math.PI), mats.brass);
-    wire.position.set(Math.cos(a) * 0.0, 0.083, Math.sin(a) * 0.0);
-    wire.rotation.y = -a + Math.PI / 2;
-    wire.rotation.z = 0;
-    wire.scale.set(1, 1, 1);
-    wire.position.x = Math.cos(a) * 0.012; wire.position.z = Math.sin(a) * 0.012;
-    g.add(wire);
-  }
-  for (const sx of [-1, 1]) {
-    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.075, 6), mats.brass);
-    tube.position.set(sx * 0.043, 0.075, 0);
-    g.add(tube);
-  }
-  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.030, 0.026, 12), mats.brass);
-  cap.position.y = 0.138;
-  g.add(cap);
-  const bailCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.038, 0.128, 0), new THREE.Vector3(-0.03, 0.185, 0),
-    new THREE.Vector3(0, 0.205, 0), new THREE.Vector3(0.03, 0.185, 0),
-    new THREE.Vector3(0.038, 0.128, 0)]);
-  const bail = new THREE.Mesh(new THREE.TubeGeometry(bailCurve, 12, 0.0035, 5), mats.brass);
-  g.add(bail);
-  g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  return g;
-}
-
-// ---------------------------------------------------------------------------
-// The keeper. Skeleton (world heights, metres): ankle 0.12, knee 0.42, hip
-// 0.84, shoulder 1.36, head centre ~1.61, hat top 1.85. Coat is a lathe with
-// a waist and a flared hem; the skirt band hangs from its own pivot so a
-// spring can sway it. Costume detail per card 7: collar, placket with four
-// buttons, belt with sheath / keys / pouch, cuff folds, a patch, the rope
-// coil on the back with a hanging end, the rust-red scarf.
-export function createKeeper(tex = {}) {
-  const P = KEEPER_PROFILE;
-  const coatTex = tex.oilclothCoat ?? tex.oilcloth ?? null;
-  const mats = {
-    coat: toon({ color: PALETTE.oilcloth, map: coatTex, bumpMap: coatTex, bumpScale: 0.6 }, PALETTE.lampWarm, 0.45),
-    skin: toon({ color: PALETTE.skin }, PALETTE.lampWarm, 0.35),
-    dark: toon({ color: PALETTE.stalkerHide }, PALETTE.lampWarm, 0.3),
-    lip: toon({ color: PALETTE.rustLining }, PALETTE.lampWarm, 0.3),
-    pants: toon({ color: PALETTE.stalkerHide }, PALETTE.lampWarm, 0.4),
-    boot: toon({ color: PALETTE.hatBrown }, PALETTE.lampWarm, 0.4),
-    hat: toon({ color: PALETTE.hatBrown, map: coatTex }, PALETTE.lampWarm, 0.5),
-    scarf: toon({ color: PALETTE.rustLining }, PALETTE.lampWarm, 0.5),
-    brass: toon({ color: PALETTE.brass, map: tex.brass ?? null }, PALETTE.lampWarm, 0.6),
-    rope: toon({ color: PALETTE.reedDark, map: tex.rope ?? null }, PALETTE.lampWarm, 0.4),
-    glass: new THREE.MeshStandardMaterial({
-      color: 0xffd9a0, emissive: 0xff9a40, emissiveIntensity: 0.9,
-      transparent: true, opacity: 0.55, roughness: 0.4 }),
-    core: new THREE.MeshStandardMaterial({ color: 0xffe6b0, emissive: 0xffb050, emissiveIntensity: 2.2 }),
+  const ell = (x, y, rx, ry, style) => {
+    const [cx, cy] = faceUV(x, y);
+    ctx.fillStyle = style;
+    ctx.beginPath(); ctx.ellipse(cx, cy, rx * MX, ry * MY, 0, 0, Math.PI * 2); ctx.fill();
   };
-  const group = new THREE.Group();
-  const joints = {};
-  // ---- legs: hip pivots at 0.84; thigh sweep, shin sweep, rounded boots
-  const hips = new THREE.Group(); hips.position.y = 0.84; group.add(hips);
-  const pelvis = ball(0.155, 0.098, 0.122, mats.pants);
-  pelvis.position.y = 0.05; hips.add(pelvis);
-  for (const side of [-1, 1]) {
-    const leg = new THREE.Group();
-    leg.position.set(side * 0.105, 0.02, 0);
-    hips.add(leg);
-    const thigh = new THREE.Mesh(sweptLimb(P.limbProfiles.thigh), mats.pants);
-    thigh.castShadow = true; leg.add(thigh);
-    const shin = new THREE.Group(); shin.position.y = -P.limbProfiles.thigh.len; leg.add(shin);
-    const shinMesh = new THREE.Mesh(sweptLimb(P.limbProfiles.shin), mats.pants);
-    shinMesh.castShadow = true; shin.add(shinMesh);
-    const bootLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.047, 0.16, 4, 10), mats.boot);
-    bootLeg.position.y = -0.30; bootLeg.castShadow = true; shin.add(bootLeg);
-    const foot = ball(0.048, 0.034, 0.105, mats.boot);
-    foot.position.set(0, -0.385, 0.032); shin.add(foot);
-    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.012, 6, 12), mats.boot);
-    cuff.rotation.x = Math.PI / 2; cuff.position.y = -0.155; shin.add(cuff);
-    joints[side < 0 ? 'legL' : 'legR'] = leg;
-    joints[side < 0 ? 'shinL' : 'shinR'] = shin;
-  }
-  // ---- spine + coat
-  const spine = new THREE.Group(); spine.position.y = 0.92; group.add(spine);
-  joints.spine = spine;
-  const chest = ball(0.168, 0.20, 0.128, mats.coat);
-  chest.position.y = 0.28; spine.add(chest);
-  const coatProfile = [
-    [0.012, 0.565], [0.088, 0.545], [0.115, 0.50], [0.20, 0.435], [0.212, 0.32],
-    [0.186, 0.145], [0.192, 0.05], [0.26, -0.02], [0.30, -0.055],
-  ].map((p) => new THREE.Vector2(p[0], p[1]));
-  const coat = new THREE.Mesh(new THREE.LatheGeometry(coatProfile, 22), mats.coat);
-  coat.castShadow = true; spine.add(coat);
-  const hem = new THREE.Group(); hem.position.y = 0.06; spine.add(hem);
-  joints.hem = hem;
-  const skirtProfile = [
-    [0.30, 0.0], [0.32, -0.14], [0.335, -0.28], [0.34, -0.375], [0.20, -0.385], [0.205, -0.20],
-  ].map((p) => new THREE.Vector2(p[0], p[1]));
-  const skirt = new THREE.Mesh(new THREE.LatheGeometry(skirtProfile, 22), mats.coat);
-  skirt.castShadow = true; hem.add(skirt);
-  // collar: high ring + rust lining visible at the throat
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.104, 0.075, 14, 1, true), mats.coat);
-  collar.position.y = 0.545; spine.add(collar);
-  const lining = new THREE.Mesh(new THREE.TorusGeometry(0.086, 0.010, 6, 16), mats.scarf);
-  lining.rotation.x = Math.PI / 2; lining.position.y = 0.578; spine.add(lining);
-  // placket: a soft raised strip down the chest + four round buttons
-  const placket = ball(0.016, 0.20, 0.010, mats.coat);
-  placket.position.set(0, 0.27, 0.198); spine.add(placket);
-  for (let i = 0; i < 4; i++) {
-    const b = ball(0.0105, 0.0105, 0.005, mats.brass, 10, 8);
-    b.position.set(0, 0.42 - i * 0.10, 0.219 - i * 0.008);
-    spine.add(b);
-  }
-  // belt + hangings: sheath, key ring, pouch
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.196, 0.020, 8, 22), mats.boot);
-  belt.rotation.x = Math.PI / 2; belt.scale.set(1, 0.94, 1); belt.position.y = 0.115; spine.add(belt);
-  const buckle = ball(0.020, 0.016, 0.008, mats.brass, 10, 8);
-  buckle.position.set(0, 0.115, 0.196); spine.add(buckle);
-  const sheath = new THREE.Mesh(new THREE.CapsuleGeometry(0.020, 0.11, 4, 8), mats.boot);
-  sheath.scale.set(1, 1, 0.55); sheath.position.set(-0.20, 0.0, 0.045); sheath.rotation.z = 0.18;
-  spine.add(sheath);
-  const keyRing = new THREE.Mesh(new THREE.TorusGeometry(0.016, 0.0035, 5, 12), mats.brass);
-  keyRing.position.set(0.155, 0.045, 0.125); spine.add(keyRing);
-  const key = new THREE.Mesh(new THREE.CapsuleGeometry(0.006, 0.035, 3, 6), mats.brass);
-  key.position.set(0.155, -0.005, 0.128); spine.add(key);
-  const pouch = ball(0.045, 0.055, 0.032, mats.boot);
-  pouch.position.set(0.20, 0.01, -0.04); spine.add(pouch);
-  // a patch on the left skirt, slightly darker cloth
-  const patch = ball(0.05, 0.06, 0.006, mats.pants);
-  patch.position.set(-0.235, -0.22, 0.25); patch.rotation.y = -0.7; spine.add(patch);
-  // scarf: rust torus knot at the throat
-  const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.098, 0.026, 8, 18), mats.scarf);
-  scarf.rotation.x = Math.PI / 2 - 0.18; scarf.position.y = 0.50; spine.add(scarf);
-  const scarfTail = ball(0.028, 0.07, 0.012, mats.scarf);
-  scarfTail.position.set(0.055, 0.40, 0.19); scarfTail.rotation.z = -0.2; spine.add(scarfTail);
-  // rope coil on the back + a hanging rope end
-  const coil = new THREE.Group(); coil.position.set(0, 0.36, -0.225); spine.add(coil);
-  for (let i = 0; i < 3; i++) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.105 - i * 0.008, 0.016, 7, 20), mats.rope);
-    ring.position.y = i * 0.034;
-    coil.add(ring);
-  }
-  const ropeEnd = new THREE.Mesh(tubeAlongCurve(new THREE.QuadraticBezierCurve3(
-    new THREE.Vector3(0.09, 0.05, -0.01), new THREE.Vector3(0.13, -0.08, -0.03),
-    new THREE.Vector3(0.10, -0.17, 0.0)), (t) => 0.009 * (1 - t * 0.4), 8, 6), mats.rope);
-  coil.add(ropeEnd);
-  // ---- head + hat
-  const headG = new THREE.Group(); headG.position.set(0, 0.575, 0.008); spine.add(headG);
-  joints.head = headG;
-  const neck = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.05, 4, 10), mats.skin);
-  neck.position.y = 0.015; headG.add(neck);
-  const head = sculptedHead(P.skull, mats.skin);
-  head.position.y = 0.135; headG.add(head);
-  microFace(head, mats);
-  const hat = keeperHat(mats);
-  hat.position.y = 0.20; headG.add(hat);
-  joints.hat = hat;
-  // ---- arms: shoulder pivots, deltoid caps, swept segments, cuffs, hands
-  for (const side of [-1, 1]) {
-    const arm = new THREE.Group();
-    arm.position.set(side * 0.245, 0.44, 0);
-    spine.add(arm);
-    const delt = ball(0.068, 0.062, 0.066, mats.coat);
-    delt.position.x = side * 0.018; arm.add(delt);
-    const upper = new THREE.Mesh(sweptLimb(P.limbProfiles.upperArm), mats.coat);
-    upper.castShadow = true; arm.add(upper);
-    const fore = new THREE.Group(); fore.position.y = -P.limbProfiles.upperArm.len; arm.add(fore);
-    const foreMesh = new THREE.Mesh(sweptLimb(P.limbProfiles.forearm), mats.coat);
-    foreMesh.castShadow = true; fore.add(foreMesh);
-    const cuffA = new THREE.Mesh(new THREE.TorusGeometry(0.040, 0.011, 6, 12), mats.coat);
-    cuffA.rotation.x = Math.PI / 2; cuffA.position.y = -0.225; fore.add(cuffA);
-    const hand = ball(0.031, 0.048, 0.034, mats.dark);
-    hand.position.set(0, -0.305, 0.006); fore.add(hand);
-    joints[side < 0 ? 'armL' : 'armR'] = arm;
-    joints[side < 0 ? 'foreL' : 'foreR'] = fore;
-    if (side > 0) {
-      const lantern = handLantern(mats);
-      lantern.position.set(0.015, -0.33, 0.03);
-      fore.add(lantern);
-      joints.lantern = lantern;
-    }
-  }
-  // the lantern's warm point light, fixed ahead-above the keeper (rim duty)
-  const rim = new THREE.PointLight(PALETTE.lampWarm, 1.8, 5, 1.6);
-  rim.position.set(0.42, 1.62, 0.55);
-  group.add(rim);
-  joints.rim = rim;
-  group.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  return {
-    group, joints, mats, pos: group.position,
-    springs: { hemX: makeSpring(60, 9), hemZ: makeSpring(60, 9), lantern: makeSpring(90, 7) },
-    species: 'keeper',
-  };
-}
-
-// Keeper posing. s = { speed, phase, swingT, buildT, hitT, clock }.
-// Gait comes from phaseGait; joint smoothing is damped at three rates —
-// 14/s locomotion, 28/s through a swing, 8/s recovering from a hit — so a
-// strike snaps and a stagger sags (craft study item 9). The right forearm
-// keeps a carry bend: the lantern rides beside the hand, swaying on its own
-// spring, hem on two more.
-export function poseKeeper(rig, s, dt) {
-  const J = rig.joints;
-  const speed01 = Math.min(1, Math.abs(s.speed) / 6.5);
-  const moving = Math.abs(s.speed) > 0.3;
-  const gait = phaseGait(s.phase, speed01);
-  const swinging = s.swingT >= 0, building = s.buildT >= 0, hit = s.hitT >= 0;
-  const rate = swinging ? 28 : hit ? 8 : 14;
-  const D = (cur, tgt, r = rate) => damp(cur, tgt, r, dt);
-  // legs
-  J.legL.rotation.x = D(J.legL.rotation.x, moving ? -gait.legL : 0);
-  J.legR.rotation.x = D(J.legR.rotation.x, moving ? -gait.legR : 0);
-  J.shinL.rotation.x = D(J.shinL.rotation.x, moving ? gait.kneeL : 0.02);
-  J.shinR.rotation.x = D(J.shinR.rotation.x, moving ? gait.kneeR : 0.02);
-  // spine: forward lean with speed, recoil on hit, hammer pitch when building
-  let lean = moving ? 0.09 * speed01 : 0.015 + Math.sin(s.clock * 1.7) * 0.008;
-  if (building) lean = 0.17;
-  if (hit) lean -= hitEnvelope(s.hitT, 0.3) * 0.22;
-  J.spine.rotation.x = D(J.spine.rotation.x, lean);
-  J.spine.rotation.z = D(J.spine.rotation.z, moving ? Math.sin(s.phase) * 0.03 : 0);
-  // head counter-pitch keeps the gaze level (stabilise factor -0.75)
-  J.head.rotation.x = D(J.head.rotation.x, headStabilise(J.spine.rotation.x) + (hit ? hitEnvelope(s.hitT, 0.3) * 0.25 : 0));
-  J.head.rotation.y = D(J.head.rotation.y, moving ? Math.sin(s.phase * 0.5) * 0.06 : Math.sin(s.clock * 0.4) * 0.14);
-  // arms: left swings against the gait; right carries the lantern
-  J.armL.rotation.x = D(J.armL.rotation.x, moving ? -gait.armR * 0.8 : Math.sin(s.clock * 1.7) * 0.03);
-  J.foreL.rotation.x = D(J.foreL.rotation.x, -0.18 - (moving ? gait.kneeL * 0.2 : 0));
-  let armRT = moving ? -gait.armL * 0.3 : 0.02;
-  let foreRT = -0.42;
-  if (swinging) {
-    const env = attackEnvelope(s.swingT, 0.35);
-    armRT = 0.55 - 2.45 * env;
-    foreRT = -0.42 - 0.30 * Math.sin(env * Math.PI);
-  } else if (building) {
-    armRT = -0.75 + Math.sin(s.buildT * 7) * 0.28;
-    foreRT = -0.50 + Math.cos(s.buildT * 7) * 0.15;
-  }
-  J.armR.rotation.x = D(J.armR.rotation.x, armRT);
-  J.foreR.rotation.x = D(J.foreR.rotation.x, foreRT);
-  J.armL.rotation.z = D(J.armL.rotation.z, 0.06);
-  J.armR.rotation.z = D(J.armR.rotation.z, -0.06);
-  // hem sway springs: trail behind motion, slosh sideways on the stride
-  const sp = rig.springs;
-  J.hem.rotation.x = sp.hemX.step(dt, -speed01 * 0.13 + (moving ? Math.sin(s.phase * 2) * 0.02 : 0));
-  J.hem.rotation.z = sp.hemZ.step(dt, moving ? Math.sin(s.phase) * 0.05 : Math.sin(s.clock * 0.9) * 0.012);
-  // lantern pendulum: gait bob through a spring, plus its own slow sway
-  const lan = sp.lantern.step(dt, moving ? Math.sin(s.phase * 2) * 0.12 : Math.sin(s.clock * 1.3) * 0.05);
-  J.lantern.rotation.x = lan;
-  J.lantern.rotation.z = Math.sin(s.clock * 0.9) * 0.07;
-  // lantern glass breathes with the flame — RELATIVE to the core's built
-  // scale (its size lives in that scale; overwriting it inflates the core
-  // into a metre-wide glowing ball, the bug this note exists to prevent)
-  const core = J.lantern.userData.core;
-  if (core) {
-    if (!core.userData.baseScale) core.userData.baseScale = core.scale.clone();
-    const b = core.userData.baseScale;
-    const f = 0.92 + Math.sin(s.clock * 11) * 0.05 + Math.sin(s.clock * 23.7) * 0.03;
-    core.scale.set(b.x * f, b.y * (0.92 + Math.sin(s.clock * 13.3) * 0.09), b.z * f);
-  }
-}
-// A capsule strung between two points — legs, fingers, trailing heron legs.
-export function segMesh(a, b, r, mat) {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const len = Math.max(0.012, dir.length() - r * 1.2);
-  const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 10), mat);
-  m.position.copy(a).addScaledVector(dir, 0.5);
-  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
-  m.castShadow = true;
-  return m;
-}
-
-// ---------------------------------------------------------------------------
-// Dusk crab (card 8): a domed shell zoned in three slope bands of vertex
-// colour, rounded rim bumps instead of spikes, two-segment eye stalks that
-// fold away by day, asymmetric claws (left 1.35x), three-segment walking
-// legs, a skirt flare under the shell. Everything rounded — a crab is a
-// pebble that walks. Shell 1.1 m wide, 1.94 m across the legs, 0.47 m tall.
-export function createCrab() {
-  const shellMat = toon({ color: 0xffffff, vertexColors: true }, PALETTE.lampWarm, 0.4);
-  const limbMat = toon({ color: PALETTE.crabShell }, PALETTE.lampWarm, 0.5);
-  const eyeMat = new THREE.MeshStandardMaterial({
-    color: PALETTE.stalkerHide, emissive: PALETTE.lampWarm, emissiveIntensity: 1.6, roughness: 0.3 });
-  shellMat.emissive = new THREE.Color(0xffffff); shellMat.emissiveIntensity = 0;
-  limbMat.emissive = new THREE.Color(0xffffff); limbMat.emissiveIntensity = 0;
-  const group = new THREE.Group();
-  const joints = { legs: [] };
-  const shellG = new THREE.Group(); shellG.position.y = 0.235; group.add(shellG);
-  joints.shell = shellG;
-  const shellGeo = new THREE.SphereGeometry(0.55, 26, 18);
+  // -- complexion washes (the old paintHead zones, baked into the map) --
+  wash(0.045, -0.018, 0.030, 0.024, 0xcf8f66, 0.30, 26);   // cheek warmth R
+  wash(-0.045, -0.018, 0.030, 0.024, 0xcf8f66, 0.30, 26);  // cheek warmth L
+  wash(0, -0.024, 0.016, 0.026, 0xcf8f66, 0.28, 22);       // nose warmth
+  wash(0.0365, 0.004, 0.027, 0.016, 0x1e2a30, 0.13, 22);   // socket shade R
+  wash(-0.0365, 0.004, 0.027, 0.016, 0x1e2a30, 0.13, 22);  // socket shade L
+  wash(0, -0.098, 0.056, 0.020, 0x1e2a30, 0.10, 30);       // jaw shadow
+  // -- stubble speckle on the jaw band (deterministic) --
   {
-    const pos = shellGeo.attributes.position, col = new Float32Array(pos.count * 3);
-    const base = new THREE.Color(PALETTE.crabShell);
-    const light = new THREE.Color(PALETTE.crabShell).lerp(new THREE.Color(PALETTE.lampWarm), 0.55);
-    const dark = new THREE.Color(PALETTE.crabShell).multiplyScalar(0.55);
-    const tmp = new THREE.Color();
-    for (let i = 0; i < pos.count; i++) {
-      const y = pos.getY(i) / 0.55, z = pos.getZ(i) / 0.55;
-      if (z > 0.25 && y > -0.2) tmp.lerpColors(base, light, 0.55); // face zone
-      else if (y < -0.25) tmp.lerpColors(base, dark, 0.6); // skirt zone
-      else tmp.lerpColors(base, dark, 0.22); // side band
-      col[i * 3] = tmp.r; col[i * 3 + 1] = tmp.g; col[i * 3 + 2] = tmp.b;
+    const rng = mulberry(7);
+    ctx.fillStyle = rgba(new THREE.Color(0x2a1c12), 1);
+    for (let i = 0; i < 1100; i++) {
+      const a = rng() * Math.PI * 2, rr = Math.sqrt(rng());
+      const x = Math.cos(a) * rr * 0.050, y = -0.084 + Math.sin(a) * rr * 0.027;
+      if (Math.abs(x) < 0.021 && y > -0.072 && y < -0.048) continue; // lips clear
+      const [px, py] = faceUV(x, y);
+      ctx.globalAlpha = 0.04 + rng() * 0.06;
+      ctx.fillRect(px, py, 1.6, 1.6);
     }
-    shellGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    ctx.globalAlpha = 1;
   }
-  const shell = new THREE.Mesh(shellGeo, shellMat);
-  shell.scale.set(1, 0.42, 0.85);
-  shell.castShadow = true;
-  shellG.add(shell);
-  // rounded rim bumps (the card's side teeth, softened per the roundness rule)
-  for (let i = 0; i < 13; i++) {
-    const a = -1.15 + (i / 12) * 2.3;
-    const bump = ball(0.030, 0.024, 0.030, limbMat, 10, 8);
-    bump.position.set(Math.sin(a) * 0.53, -0.115, Math.cos(a) * 0.44);
-    shellG.add(bump);
+  // -- nose shading: side walls, nostrils, sub-nose shadow --
+  ctx.lineCap = 'round';
+  for (const sx of [-1, 1]) {
+    const [nx0, ny0] = faceUV(sx * 0.0105, 0.006);
+    const [nx1, ny1] = faceUV(sx * 0.0090, -0.022);
+    ctx.save(); ctx.filter = 'blur(4px)';
+    ctx.strokeStyle = rgba(ink, 0.17); ctx.lineWidth = 0.0042 * MX;
+    ctx.beginPath(); ctx.moveTo(nx0, ny0); ctx.lineTo(nx1, ny1); ctx.stroke();
+    ctx.restore();
+    ell(sx * 0.0052, -0.0378, 0.0034, 0.0020, 'rgba(42,28,18,0.55)');
   }
-  // dome bumps
-  for (let i = 0; i < 14; i++) {
-    const a = (i * 2.399) % (Math.PI * 2), r = 0.12 + (i % 5) * 0.07;
-    const bump = ball(0.02 + (i % 3) * 0.008, 0.012, 0.02 + (i % 3) * 0.008, limbMat, 8, 6);
-    bump.position.set(Math.cos(a) * r, 0.20 - r * r * 0.35, Math.sin(a) * r * 0.8);
-    shellG.add(bump);
+  wash(0, -0.0408, 0.010, 0.0028, 0x1e2a30, 0.16, 5);
+  // -- eyes: sclera almond, iris, pupil, highlights, lash + lid lines --
+  const drawEye = (sx) => {
+    const [cx, cy] = faceUV(sx * 0.0365, 0.002);
+    const w = 0.0238 * MX, h = 0.0106 * MY;
+    ctx.beginPath();
+    ctx.moveTo(cx - w / 2, cy);
+    ctx.quadraticCurveTo(cx, cy - h * 1.18, cx + w / 2, cy);
+    ctx.quadraticCurveTo(cx, cy + h * 0.74, cx - w / 2, cy);
+    ctx.closePath();
+    ctx.fillStyle = '#f5f1ea'; ctx.fill();
+    ctx.save(); ctx.clip();
+    const ir = 0.0059 * MX;
+    const ig = ctx.createRadialGradient(cx, cy, ir * 0.15, cx, cy, ir);
+    ig.addColorStop(0, '#54341c'); ig.addColorStop(0.55, '#2e1c10'); ig.addColorStop(1, '#120b06');
+    ctx.fillStyle = ig;
+    ctx.beginPath(); ctx.arc(cx, cy + h * 0.03, ir, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(10,6,4,0.85)'; ctx.lineWidth = Math.max(1.5, 0.0009 * MX);
+    ctx.beginPath(); ctx.arc(cx, cy + h * 0.03, ir - ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#060505';
+    ctx.beginPath(); ctx.arc(cx, cy + h * 0.03, 0.0028 * MX, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.beginPath(); ctx.arc(cx - ir * 0.36, cy - ir * 0.34, 0.0016 * MX, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.beginPath(); ctx.arc(cx + ir * 0.30, cy + ir * 0.36, 0.0009 * MX, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    ctx.beginPath();
+    ctx.moveTo(cx - w / 2, cy);
+    ctx.quadraticCurveTo(cx, cy - h * 1.18, cx + w / 2, cy);
+    ctx.strokeStyle = '#191008'; ctx.lineWidth = Math.max(2, 0.0021 * MX); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - w * 0.46, cy + h * 0.10);
+    ctx.quadraticCurveTo(cx, cy + h * 0.74, cx + w * 0.46, cy + h * 0.10);
+    ctx.strokeStyle = 'rgba(90,55,35,0.40)'; ctx.lineWidth = Math.max(1.2, 0.0008 * MX); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - w * 0.36, cy - h * 1.02);
+    ctx.quadraticCurveTo(cx, cy - h * 1.55, cx + w * 0.36, cy - h * 1.02);
+    ctx.strokeStyle = 'rgba(90,55,35,0.20)'; ctx.lineWidth = Math.max(1.2, 0.0009 * MX); ctx.stroke();
+  };
+  drawEye(1); drawEye(-1);
+  // -- brows: tapered filled shapes (thick mid, arched, fine tail) --
+  const drawBrow = (sx) => {
+    const bx = sx * 0.0365, by = 0.0295, len = 0.0315, thick = 0.0054;
+    const pts = [];
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10;
+      pts.push([
+        bx + sx * (t - 0.5) * len,
+        by + Math.sin(t * Math.PI) * 0.0028 - t * 0.0012,
+        thick * (0.35 + 0.65 * Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.72)) * (1 - 0.35 * t),
+      ]);
+    }
+    ctx.beginPath();
+    pts.forEach(([x, y, th], i) => { const [px, py] = faceUV(x, y + th / 2); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    for (let i = pts.length - 1; i >= 0; i--) { const [px, py] = faceUV(pts[i][0], pts[i][1] - pts[i][2] / 2); ctx.lineTo(px, py); }
+    ctx.closePath();
+    ctx.fillStyle = '#2a1c11'; ctx.fill();
+  };
+  drawBrow(1); drawBrow(-1);
+  // -- lips: colour mass + mouth line + lower-lip light --
+  ell(0, -0.0578, 0.0162, 0.0028, css(shade(PALETTE.skin, PALETTE.rustLining, 0.42)));
+  ell(0, -0.0638, 0.0135, 0.0034, css(shade(PALETTE.skin, PALETTE.rustLining, 0.34)));
+  {
+    const [lx0, ly0] = faceUV(-0.0155, -0.0598);
+    const [lx1, ly1] = faceUV(0.0155, -0.0598);
+    const [lxc, lyc] = faceUV(0, -0.0588);
+    ctx.strokeStyle = css(shade(PALETTE.skin, PALETTE.rustLining, 0.62));
+    ctx.lineWidth = Math.max(1.5, 0.0015 * MX);
+    ctx.beginPath(); ctx.moveTo(lx0, ly0); ctx.quadraticCurveTo(lxc, lyc, lx1, ly1); ctx.stroke();
   }
-  // skirt flare under the shell
-  const skirtProfile = [[0.30, -0.10], [0.44, -0.155], [0.50, -0.20], [0.47, -0.225]]
-    .map((p) => new THREE.Vector2(p[0], p[1]));
-  const skirt = new THREE.Mesh(new THREE.LatheGeometry(skirtProfile, 20), limbMat);
-  skirt.scale.set(1, 1, 0.85);
-  shellG.add(skirt);
-  // eye stalks: two segments each, fold flat by day via setEyes
-  const stalks = {};
-  for (const side of [-1, 1]) {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * 0.095, 0.125, 0.385);
-    shellG.add(pivot);
-    const stalk = new THREE.Mesh(new THREE.CapsuleGeometry(0.0135, 0.055, 4, 8), limbMat);
-    stalk.position.y = 0.035;
-    pivot.add(stalk);
-    const eye = ball(0.027, 0.027, 0.027, eyeMat, 12, 10);
-    eye.position.y = 0.082;
+  wash(0, -0.0645, 0.007, 0.0016, 0xffffff, 0.10, 3);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+// Keeper materials: MeshStandardMaterial tiers from the record (skin 0.58 /
+// hair 0.66 / jacket 0.92 / denim 0.88 / tee 0.95 / shoe knit 0.62 / metal
+// 0.34 + metalness 0.88 / eye 0.14-0.25), Fresnel warm rim on skin + jacket.
+function makeKeeperMats() {
+  const skin = withRim(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58, envMapIntensity: 0.30 }));
+  // RESCUE: the skull wears the painted face texture (no vertex colours —
+  // the map carries the complexion; paintHead's attribute is unused here).
+  const skinHead = withRim(new THREE.MeshStandardMaterial({ map: buildFaceTexture(), roughness: 0.58, envMapIntensity: 0.30 }));
+  const hair = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.66, envMapIntensity: 0.22 });
+  const jacket = withRim(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }));
+  const denim = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
+  const tee = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+  const shoe = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 });
+  const lip = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 });
+  const eye = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.2, envMapIntensity: 1.2 });
+  const metal = new THREE.MeshStandardMaterial({ color: 0xb9bec4, roughness: 0.34, metalness: 0.88 });
+  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x3a3f45, roughness: 0.4, metalness: 0.85 });
+  const strap = new THREE.MeshStandardMaterial({ color: 0x2a2320, roughness: 0.7 });
+  const watchFace = new THREE.MeshStandardMaterial({ color: 0x14181c, roughness: 0.25, metalness: 0.3 });
+  return { skin, skinHead, hair, jacket, denim, tee, shoe, lip, eye, metal, darkMetal, strap, watchFace };
+}
+
+// Sculpted skull: displacement field over the ellipsoid — forehead, brow
+// ridge, nose bridge + tip mass, eye sockets, cheekbones, jaw angle,
+// temples, chin. All offsets are metres on the finished head.
+function sculptHeadGeometry() {
+  const g = new THREE.SphereGeometry(1, 56, 40);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    // Cranium shaping: slimmer jaw, tapered back of head, chin forward.
+    if (y < 0) {
+      const k = -y;
+      x *= (1 - 0.14 * k * k);
+      if (z < 0) z *= (1 - 0.18 * k * k);
+      else z += 0.03 * k * k;
+    }
+    const mx = x * HEAD_RX, my = y * HEAD_RY, mz = z * HEAD_RZ;
+    let d = 0;
+    const front = smooth01(0.02, 0.07, mz);
+    // Forehead.
+    d += 0.006 * gauss2(mx, my - 0.058, 0.034) * front;
+    // Brow ridge: horizontal band, front only, fading at the sides.
+    d += 0.0075 * smooth01(0.014, 0.024, my) * (1 - smooth01(0.036, 0.048, my)) * front * (1 - smooth01(0.055, 0.075, Math.abs(mx)));
+    // Nose bridge: front centre strip from between the brows to the tip.
+    const strip = 1 - smooth01(0.008, 0.016, Math.abs(mx));
+    d += 0.011 * strip * (1 - smooth01(0.028, 0.042, my)) * smooth01(-0.045, -0.028, my) * front;
+    // Nose tip mass.
+    d += 0.013 * gauss2(mx, my + 0.026, 0.0125) * front;
+    // Eye sockets: two shallow bowls.
+    for (const sx of [-1, 1]) d -= 0.009 * gauss2(mx - sx * 0.0365, my - 0.002, 0.0135) * front;
+    // Cheekbones.
+    for (const sx of [-1, 1]) d += 0.008 * gauss2(mx - sx * 0.058, my + 0.012, 0.016) * front;
+    // Jaw angle definition.
+    for (const sx of [-1, 1]) d += 0.0035 * gauss2(mx - sx * 0.050, my + 0.074, 0.013);
+    // Temples pull in slightly.
+    for (const sx of [-1, 1]) d -= 0.004 * gauss2(mx - sx * 0.070, my - 0.030, 0.015);
+    // Chin.
+    d += 0.007 * gauss2(mx, my + 0.103, 0.013) * front;
+    const len = Math.hypot(x, y, z) || 1;
+    p.setXYZ(i, mx + (x / len) * d, my + (y / len) * d, mz + (z / len) * d);
+  }
+  g.computeVertexNormals();
+  paintHead(g);
+  // RESCUE: equirectangular UVs from the sculpted direction — the same
+  // projection buildFaceTexture draws in, so the painted features land
+  // exactly on the sculpted sockets / nose / lips.
+  {
+    const uv = new Float32Array(p.count * 2);
+    for (let i = 0; i < p.count; i++) {
+      let dx = p.getX(i) / HEAD_RX, dy = p.getY(i) / HEAD_RY, dz = p.getZ(i) / HEAD_RZ;
+      const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
+      uv[i * 2] = 0.5 + Math.atan2(dx, dz) / (Math.PI * 2);
+      uv[i * 2 + 1] = 0.5 - Math.asin(Math.max(-1, Math.min(1, dy))) / Math.PI;
+    }
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  }
+  return g;
+}
+
+// Per-vertex skin zoning (record: cheeks/nose warm, sockets shaded, jaw
+// shadow, stubble zone deeper) over PALETTE.skin with a fine jitter.
+function paintHead(geo) {
+  const p = geo.attributes.position;
+  const arr = new Float32Array(p.count * 3);
+  const base = new THREE.Color(PALETTE.skin);
+  const warm = new THREE.Color(shade(PALETTE.skin, 0xcf8f66, 0.45));
+  const inkC = new THREE.Color(0x1e2a30);
+  const stubC = new THREE.Color(shade(PALETTE.skin, 0x6a5138, 0.5));
+  const rng = mulberry(11);
+  const tmp = new THREE.Color();
+  for (let i = 0; i < p.count; i++) {
+    const mx = p.getX(i), my = p.getY(i), mz = p.getZ(i);
+    tmp.copy(base);
+    if (mz > 0) {
+      const wArm = Math.max(
+        gauss2(mx, my + 0.026, 0.020),
+        gauss2(mx - 0.045, my + 0.018, 0.024),
+        gauss2(mx + 0.045, my + 0.018, 0.024));
+      tmp.lerp(warm, 0.38 * wArm * smooth01(0.0, 0.04, mz));
+    }
+    for (const sx of [-1, 1]) tmp.lerp(inkC, 0.16 * gauss2(mx - sx * 0.0365, my - 0.002, 0.014));
+    if (my < -0.07) tmp.lerp(inkC, 0.13 * smooth01(-0.07, -0.115, my) * (1 - smooth01(0.02, 0.06, mz)));
+    tmp.lerp(stubC, 0.20 * gauss2(mx, my + 0.072, 0.030) * smooth01(0.03, 0.07, mz));
+    const m = 1 + (rng() * 2 - 1) * 0.02;
+    arr[i * 3] = Math.min(1, tmp.r * m);
+    arr[i * 3 + 1] = Math.min(1, tmp.g * m);
+    arr[i * 3 + 2] = Math.min(1, tmp.b * m);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+
+// Face geometry after the RESCUE: eyes, brows, nostrils and lip colour
+// live in the painted face texture (buildFaceTexture); geometry keeps
+// only what must have real volume — ears, nose tip + wings, volume lips
+// (the texture's lip paint aligns with them by the same projection).
+function buildFace(km) {
+  const grp = new THREE.Group();
+  const skinParts = [], lipParts = [];
+  const skinTone = PALETTE.skin;
+  const skinWarm = shade(PALETTE.skin, 0xcf8f66, 0.3);
+  const skinDark = shade(PALETTE.skin, 0x1e2a30, 0.30);
+  const lipHex = shade(PALETTE.skin, PALETTE.rustLining, 0.42);
+  const lipDark = shade(PALETTE.skin, PALETTE.rustLining, 0.62);
+  for (const sx of [-1, 1]) {
+    // Ear: midline on the eye line, ~56 mm tall (record).
+    skinParts.push(colourise(ellipsoid(0.0105, 0.027, 0.0165), skinTone, 0.02, 28).translate(sx * (HEAD_RX - 0.001), -0.004, 0));
+    skinParts.push(colourise(ellipsoid(0.0055, 0.016, 0.007), skinDark, 0, 29).translate(sx * (HEAD_RX + 0.0035), -0.004, 0.004));
+  }
+  // Nose: tip + wings (bridge sculpted in the field; nostrils, side
+  // shading and the sub-nose shadow are painted in the texture).
+  const nzS = headSurfaceZ(0, -0.0275);
+  skinParts.push(colourise(ellipsoid(0.0090, 0.0078, 0.008), skinWarm, 0.02, 30).translate(0, -0.0275, nzS + 0.0055));
+  for (const sx of [-1, 1]) {
+    skinParts.push(colourise(ellipsoid(0.0062, 0.0072, 0.0062), skinWarm, 0.02, 31).translate(sx * 0.0098, -0.0325, headSurfaceZ(sx * 0.0098, -0.0325) + 0.005));
+  }
+  // Lips: cupid-bow upper (two lobes) + lip line + full lower lip.
+  const mzS = headSurfaceZ(0, -0.0585);
+  for (const sx of [-1, 1]) {
+    const lobe = colourise(ellipsoid(0.0092, 0.0034, 0.0036), lipHex, 0.02, 34);
+    lobe.rotateZ(sx * 0.18);
+    lobe.translate(sx * 0.0078, -0.0562, mzS + 0.0005);
+    lipParts.push(lobe);
+  }
+  lipParts.push(colourise(ellipsoid(0.0168, 0.0016, 0.0032), lipDark, 0, 35).translate(0, -0.0598, mzS + 0.0005));
+  lipParts.push(colourise(ellipsoid(0.0132, 0.0046, 0.0042), lipHex, 0.02, 36).translate(0, -0.0642, headSurfaceZ(0, -0.0642) + 0.0005));
+  grp.add(new THREE.Mesh(mergeGeos(skinParts), km.skin));
+  grp.add(new THREE.Mesh(mergeGeos(lipParts), km.lip));
+  return grp;
+}
+
+// Hairline height (head-local metres) by azimuth: 0 = front, ±π = back.
+// Record control points ported: front high forehead, temples recede,
+// sides close above the ears, back closes low at the nape.
+function hairlineY(az) {
+  let t = 0.011 + 0.032 * Math.cos(az) + 0.005 * Math.cos(2 * az);
+  const temple = Math.exp(-(((Math.abs(az) - 1.15) ** 2) / (2 * 0.35 * 0.35)));
+  t += 0.016 * temple;
+  return t;
+}
+
+// Hair: shaped cap shell + ~230 strand clusters with a side part
+// (record: cap volume + clusters flowing off the part; no hat).
+function buildHairGeo() {
+  const parts = [];
+  const cap = new THREE.SphereGeometry(1, 36, 20, 0, Math.PI * 2, 0, Math.PI * 0.62);
+  const p = cap.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const theta = Math.acos(Math.min(1, Math.max(-1, y)));
+    const az = Math.atan2(x, z);
+    let nx = x * HEAD_RX * 1.065, ny = y * HEAD_RY * 1.058, nz = z * HEAD_RZ * 1.065;
+    const rim = smooth01(0.80, 1.30, theta);
+    if (rim > 0) {
+      ny = ny + (hairlineY(az) - ny) * rim;
+      // RESCUE: the rim fold stacks several rings at one height; at the
+      // tighter 1.065 fit its seams showed the sculpted forehead (+6 mm)
+      // through. Push the fold band radially out so it stays a shell.
+      const push = 1 + 0.07 * rim;
+      nx *= push; nz *= push;
+    }
+    p.setXYZ(i, nx, ny, nz);
+  }
+  cap.computeVertexNormals();
+  parts.push(colourise(cap, HAIR_HEX, 0.03, 41));
+  // Strand clusters: deterministic scatter over the cap, flow by region.
+  // RESCUE: each strand's flow direction is projected onto the cap's
+  // tangent plane (plus a small normal lift), so clusters lie along the
+  // surface following the style instead of spiking straight out of the
+  // shell (the "black bowl of sticks" defect). A slot over the side part
+  // stays empty so the part reads as a real parting; ~28% of strands use
+  // a warm mid-tone so the mass is not one flat black.
+  const rng = mulberry(20240);
+  const up = new THREE.Vector3(0, 1, 0);
+  const HAIR_LIGHT = shade(HAIR_HEX, 0x6a4a2c, 0.38);
+  const clusters = [];
+  for (let i = 0; i < 340; i++) {
+    const az = (rng() * 2 - 1) * Math.PI;
+    const th = 0.18 + rng() * 1.05;
+    const px = Math.sin(th) * Math.sin(az) * HEAD_RX * 1.068;
+    const py = Math.cos(th) * HEAD_RY * 1.060;
+    const pz = Math.sin(th) * Math.cos(az) * HEAD_RZ * 1.068;
+    if (py < hairlineY(az) + 0.004) continue;
+    if (th < 0.95 && Math.abs(px - 0.016) < 0.0035) continue; // the parting slot
+    const sideSign = px >= 0.016 ? 1 : -1; // side part at x = +0.016
+    const frontness = Math.cos(az);
+    let flow;
+    if (th < 0.85) flow = new THREE.Vector3(sideSign * 0.80, -0.22, -0.52);              // crown: off the part, back-down
+    else if (frontness > 0.45) flow = new THREE.Vector3(sideSign * 0.28, 0.30, -0.88);   // front: swept up-back
+    else if (frontness < -0.45) flow = new THREE.Vector3(sideSign * 0.15, -0.95, -0.28); // back: falls down
+    else flow = new THREE.Vector3(sideSign * 0.32, -0.92, -0.16);                       // sides: tight down
+    flow.x += (rng() * 2 - 1) * 0.07;
+    flow.y += (rng() * 2 - 1) * 0.05;
+    flow.z += (rng() * 2 - 1) * 0.07;
+    const n = new THREE.Vector3(px / (HEAD_RX * HEAD_RX), py / (HEAD_RY * HEAD_RY), pz / (HEAD_RZ * HEAD_RZ)).normalize();
+    const tan = flow.clone().addScaledVector(n, -flow.dot(n));
+    if (tan.lengthSq() < 1e-4) tan.copy(flow);
+    const dir = tan.normalize().addScaledVector(n, 0.38).normalize();
+    const len = 0.016 + rng() * 0.020 + (frontness < -0.45 ? 0.006 : 0);
+    const geo = new THREE.CylinderGeometry(0.0012, 0.0026, len, 4);
+    geo.translate(0, len / 2, 0);
+    geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir));
+    geo.translate(px, py, pz);
+    clusters.push([geo, rng() < 0.28 ? HAIR_LIGHT : HAIR_HEX]);
+  }
+  // Hairline row: extra short clusters along the front/side rim so the
+  // cap edge never reads as one hard line.
+  for (let i = 0; i < 44; i++) {
+    const az = (rng() * 2 - 1) * 1.9;
+    const th = 1.02 + rng() * 0.30;
+    const px = Math.sin(th) * Math.sin(az) * HEAD_RX * 1.070;
+    const py = Math.cos(th) * HEAD_RY * 1.062;
+    const pz = Math.sin(th) * Math.cos(az) * HEAD_RZ * 1.070;
+    if (py < hairlineY(az) - 0.002) continue;
+    const sideSign = px >= 0.016 ? 1 : -1;
+    const frontness = Math.cos(az);
+    const flow = frontness > 0.45
+      ? new THREE.Vector3(sideSign * 0.22, 0.05, -0.92)
+      : new THREE.Vector3(sideSign * 0.30, -0.90, -0.20);
+    flow.x += (rng() * 2 - 1) * 0.07;
+    const n = new THREE.Vector3(px / (HEAD_RX * HEAD_RX), py / (HEAD_RY * HEAD_RY), pz / (HEAD_RZ * HEAD_RZ)).normalize();
+    const tan = flow.clone().addScaledVector(n, -flow.dot(n));
+    if (tan.lengthSq() < 1e-4) tan.copy(flow);
+    const dir = tan.normalize().addScaledVector(n, 0.38).normalize();
+    const len = 0.012 + rng() * 0.009;
+    const geo = new THREE.CylinderGeometry(0.0012, 0.0025, len, 4);
+    geo.translate(0, len / 2, 0);
+    geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir));
+    geo.translate(px, py, pz);
+    clusters.push([geo, HAIR_HEX]);
+  }
+  // Sideburns: short tight clusters in front of the ears.
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < 6; i++) {
+      const len = 0.016 + rng() * 0.008;
+      const geo = new THREE.CylinderGeometry(0.0015, 0.0030, len, 4);
+      geo.translate(0, len / 2, 0);
+      const dir = new THREE.Vector3(sx * 0.10, -1, 0.12).normalize();
+      geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir));
+      geo.translate(sx * (HEAD_RX * 1.03), 0.016 - i * 0.0022, 0.030 - i * 0.0012);
+      clusters.push([geo, HAIR_HEX]);
+    }
+  }
+  for (const [c, hex] of clusters) parts.push(colourise(c, hex, 0.04, 43));
+  // Frontal patch: a thin shell strip over the centre of the rim fold
+  // (az ±0.55, theta 0.98..1.36). Even pushed out, the fold's deepest
+  // seam at the centre hairline showed a sliver of sculpted forehead;
+  // the patch covers it, its lower edge hidden under the hairline row.
+  {
+    const patch = new THREE.SphereGeometry(1, 16, 5, Math.PI / 2 - 0.65, 1.30, 0.98, 0.38);
+    const pp = patch.attributes.position;
+    for (let i = 0; i < pp.count; i++) {
+      pp.setXYZ(i, pp.getX(i) * HEAD_RX * 1.075, pp.getY(i) * HEAD_RY * 1.068, pp.getZ(i) * HEAD_RZ * 1.075);
+    }
+    patch.computeVertexNormals();
+    parts.push(colourise(patch, HAIR_HEX, 0.03, 44));
+  }
+  return mergeGeos(parts);
+}
+
+// Neck lathe (throat-true radii) — trapezius slopes and the Adam's apple
+// are separate pieces added in createKeeper.
+function buildNeckGeo() {
+  const pts = [
+    new THREE.Vector2(0.038, 0.00),
+    new THREE.Vector2(0.041, 0.05),
+    new THREE.Vector2(0.044, 0.10),
+    new THREE.Vector2(0.047, 0.15),
+    new THREE.Vector2(0.062, 0.20),
+  ];
+  const g = new THREE.LatheGeometry(pts, 20);
+  g.translate(0, 1.40, 0);
+  g.computeVertexNormals();
+  return colourise(g, PALETTE.skin, 0.02, 51);
+}
+
+// RESCUE: the tee opening as a true V panel — point at the zipper top
+// (y 1.430), widening to the collar (y 1.510) — with vertex-colour inner
+// shadow along both slanted edges and under the collar, so it reads as
+// an opening with depth. The old lathe sector was a straight-edged
+// rectangle that read as a sticker pasted on the chest. The panel lies
+// on the jacket's front surface (same profile table as buildTorso).
+function buildTeeVPanel() {
+  const prof = [[0.94, 0.148], [0.98, 0.152], [1.06, 0.146], [1.16, 0.136], [1.26, 0.142], [1.36, 0.156], [1.44, 0.154], [1.50, 0.136], [1.545, 0.058]];
+  const rAt = (y) => {
+    for (let i = 0; i < prof.length - 1; i++) {
+      const [y0, r0] = prof[i], [y1, r1] = prof[i + 1];
+      if (y >= y0 && y <= y1) return r0 + (r1 - r0) * ((y - y0) / (y1 - y0));
+    }
+    return 0.1;
+  };
+  const NX = 10, NY = 12;
+  const pos = [], col = [], uvA = [], idx = [];
+  const base = new THREE.Color(OFFWHITE);
+  const shadow = new THREE.Color(shade(OFFWHITE, 0x1e2a30, 0.52));
+  const tmp = new THREE.Color();
+  for (let j = 0; j <= NY; j++) {
+    const t = j / NY;                    // 0 = V point (bottom), 1 = collar (top)
+    const y = 1.430 + t * 0.080;
+    const halfW = 0.0035 + (0.0465 - 0.0035) * Math.pow(t, 0.85);
+    const r = rAt(y);
+    for (let i = 0; i <= NX; i++) {
+      const s = i / NX;
+      const x = (s * 2 - 1) * halfW;
+      const z = 0.74 * r * Math.sqrt(Math.max(0.02, 1 - (x / r) ** 2)) + 0.0012;
+      pos.push(x, y, z);
+      const edge = Math.min(s, 1 - s) * 2 * halfW;   // metres to nearest slanted edge
+      let k = 0;
+      if (edge < 0.007) k = Math.max(k, 0.85 * (1 - edge / 0.007));
+      if (t > 0.85) k = Math.max(k, 0.55 * (t - 0.85) / 0.15);
+      tmp.copy(base).lerp(shadow, k);
+      col.push(tmp.r, tmp.g, tmp.b);
+      uvA.push(s, t);
+    }
+  }
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+    const a = j * (NX + 1) + i, b = a + NX + 1;
+    idx.push(a, a + 1, b, a + 1, b + 1, b);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvA, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+// Torso: fitted outdoor jacket (lathe, waist in, ribbed hem + collar,
+// draped hood, 13-segment zipper + metal pull, two side zip pockets)
+// over a white tee (neck ring + front V panel). Record outfit, verbatim
+// structure; slate / off-white from the record's named palette.
+function buildTorso(km) {
+  const grp = new THREE.Group();
+  const prof = [[0.94, 0.148], [0.98, 0.152], [1.06, 0.146], [1.16, 0.136], [1.26, 0.142], [1.36, 0.156], [1.44, 0.154], [1.50, 0.136], [1.545, 0.058]];
+  const frontZ = (y) => {
+    for (let i = 0; i < prof.length - 1; i++) {
+      const [y0, r0] = prof[i], [y1, r1] = prof[i + 1];
+      if (y >= y0 && y <= y1) return (r0 + (r1 - r0) * ((y - y0) / (y1 - y0))) * 0.74;
+    }
+    return 0.1;
+  };
+  const jg = new THREE.LatheGeometry(prof.map(([y, r]) => new THREE.Vector2(r, y)), 28);
+  jg.scale(1, 1, 0.74);
+  jg.computeVertexNormals();
+  const slateParts = [colourise(jg, SLATE, 0.04, 61)];
+  const hem = new THREE.CylinderGeometry(0.1505, 0.152, 0.045, 24, 1, true);
+  hem.scale(1, 1, 0.74);
+  hem.translate(0, 0.9625, 0);
+  slateParts.push(colourise(hem, shade(SLATE, 0x1e2a30, 0.22), 0.02, 62));
+  const collar = new THREE.TorusGeometry(0.060, 0.0155, 10, 24);
+  collar.rotateX(Math.PI / 2);
+  collar.scale(1, 1, 0.82);
+  collar.translate(0, 1.530, 0);
+  slateParts.push(colourise(collar, shade(SLATE, 0x1e2a30, 0.28), 0.02, 63));
+  const hood = ellipsoid(0.098, 0.068, 0.048);
+  hood.translate(0, 1.498, -0.072);
+  slateParts.push(colourise(hood, shade(SLATE, 0x1e2a30, 0.18), 0.02, 64));
+  const hoodLip = ellipsoid(0.104, 0.048, 0.030);
+  hoodLip.translate(0, 1.470, -0.084);
+  slateParts.push(colourise(hoodLip, shade(SLATE, 0x1e2a30, 0.10), 0.02, 65));
+  grp.add(new THREE.Mesh(mergeGeos(slateParts), km.jacket));
+  // White tee: neck ring + V panel proud of the jacket chest.
+  const teeParts = [];
+  const ring = new THREE.TorusGeometry(0.047, 0.0085, 8, 20);
+  ring.rotateX(Math.PI / 2);
+  ring.scale(1, 1, 0.85);
+  ring.translate(0, 1.524, 0);
+  teeParts.push(colourise(ring, OFFWHITE, 0.02, 66));
+  teeParts.push(buildTeeVPanel());
+  grp.add(new THREE.Mesh(mergeGeos(teeParts), km.tee));
+  // Zipper: teeth run up the front to the V point, with short teeth
+  // following both slanted edges of the opening; metal pull at the top.
+  const teeth = [];
+  for (let s = 0; s < 17; s++) {
+    const y = 0.978 + s * 0.0286;
+    const t = new THREE.BoxGeometry(0.015, 0.020, 0.0035);
+    t.translate(0, y, frontZ(y) + 0.0018);
+    teeth.push(t);
+  }
+  for (const sx of [-1, 1]) {
+    for (let s = 0; s < 4; s++) {
+      const t = (s + 0.5) / 4;
+      const y = 1.438 + t * 0.064;
+      const x = sx * (0.006 + t * 0.037);
+      const tooth = new THREE.BoxGeometry(0.011, 0.017, 0.003);
+      tooth.rotateY(sx * -0.30);
+      tooth.rotateZ(sx * -0.53);
+      tooth.translate(x, y, frontZ(y) * (1 - 0.55 * (x / 0.145) ** 2) + 0.0018);
+      teeth.push(tooth);
+    }
+  }
+  grp.add(new THREE.Mesh(mergeGeos(teeth), km.darkMetal));
+  const pull = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.022, 0.003).rotateX(0.25).translate(0, 1.442, frontZ(1.442) + 0.006), km.metal);
+  grp.add(pull);
+  // Side zip pockets: angled dark slits + the jacket's lower front.
+  const pockets = [];
+  for (const sx of [-1, 1]) {
+    const pk = new THREE.BoxGeometry(0.052, 0.009, 0.0035);
+    pk.rotateZ(sx * 0.45);
+    pk.rotateY(sx * -0.35);
+    pk.translate(sx * 0.104, 1.055, 0.0775);
+    pockets.push(pk);
+  }
+  grp.add(new THREE.Mesh(mergeGeos(pockets), km.darkMetal));
+  return grp;
+}
+
+// Whole-arm sweep profile: deltoid peak inside the profile, forearm peak
+// at 30% of the forearm (record limb numbers), no separate shoulder ball.
+const ARM_PROFILE_V3 = [
+  { t: 0, r: 0.050 }, { t: 0.13, r: 0.062 }, { t: 0.30, r: 0.047 },
+  { t: 0.48, r: 0.041 }, { t: 0.64, r: 0.046 }, { t: 0.82, r: 0.036 }, { t: 1, r: 0.027 },
+];
+
+// A hand: palm + wrist as ONE lathe volume, thenar/hypothenar mounds,
+// plus one of two hand ends:
+//  * GRIP (axe / lantern): a single SCULPTED FIST volume — see
+//    buildFistGeo. The rescue round's wrap-arc jointed fingers were
+//    geometrically closed on the handle yet read as a fractured bone
+//    claw in close-up (thin tubes, ball joints, splayed tips), and the
+//    wrap plane assumed an X-axis handle while the axe haft actually
+//    runs near-vertical through the pocket. A fist is a volume, not a
+//    chain: bulges + shaded grooves suggest the four curled fingers,
+//    a tapered thumb sweeps diagonally across the front, and the
+//    handle passes through the mass and emerges at both ends.
+//  * RELAXED: jointed fingers rebuilt as smooth tapered sweeps at
+//    near-human thickness — no ball joints, no splay, tips aligned.
+// Palm faces +Z, fingers reach -Y. Hand parts use a single skin volume
+// family and zero colour jitter (jitter drew seams on part boundaries).
+const FINGER_X = [-0.0235, -0.0078, 0.0078, 0.0235];
+const GROOVE_X = [-0.0157, 0, 0.0157];
+const FIST_R = [0.0415, 0.0375, 0.0315]; // canonical fist half extents
+
+// The fist volume, in canonical grip space: origin at the grip pocket,
+// handle along +X, finger backs facing +Z, palm behind (-Z). A unit
+// sphere is scaled to the fist ellipsoid, then displaced: four finger
+// bulges on the front face, three grooves between them (indented AND
+// darkened — a toon/standard material needs the colour groove to read
+// the separation), a knuckle ridge along the top-front, fingertips
+// tucked at the lower front, pinky end (-X... +X holds the shortest
+// finger in this model's layout) tapered, palm side flattened.
+function buildFistGeo(side) {
+  const g = new THREE.SphereGeometry(1, 36, 26);
+  const p = g.attributes.position;
+  const v = new THREE.Vector3();
+  const groove = new Float32Array(p.count);
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    let x = v.x * FIST_R[0], y = v.y * FIST_R[1], z = v.z * FIST_R[2];
+    const front = Math.max(0, v.z); // 0 at the equator, 1 at the +Z pole
+    const wy = smooth01(-0.034, -0.020, y) * (1 - smooth01(0.022, 0.034, y));
+    let gv = 0, bv = 0;
+    for (const gx of GROOVE_X) { const d = (x - gx) / 0.0038; gv += Math.exp(-d * d); }
+    for (const fx of FINGER_X) { const d = (x - fx) / 0.0088; bv += Math.exp(-d * d); }
+    gv = Math.min(1, gv); bv = Math.min(1, bv);
+    z += (0.0042 * bv - 0.0066 * gv) * front * wy;
+    const kd = (y - 0.016) / 0.008; // knuckle ridge, top-front
+    z += 0.0022 * Math.exp(-kd * kd) * front;
+    z -= 0.0035 * (1 - smooth01(-0.030, -0.014, y)) * front; // fingertips tuck under
+    if (v.z < 0) z *= 0.90; // flatter palm side
+    const taper = 1 - 0.10 * smooth01(0.018, 0.040, x); // pinky-end taper
+    y *= taper; z *= taper;
+    groove[i] = gv * front * wy;
+    p.setXYZ(i, x, y, z);
+  }
+  g.computeVertexNormals();
+  // Paint: skin, groove cores darkened toward the lining tone, no jitter.
+  const base = new THREE.Color(PALETTE.skin);
+  const dark = new THREE.Color(shade(PALETTE.skin, PALETTE.rustLining, 0.45));
+  const col = new Float32Array(p.count * 3);
+  const c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) {
+    c.copy(base).lerp(dark, Math.min(1, groove[i]));
+    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
+// The gripping thumb: ONE tapered solid lying diagonally across the
+// front of the fist, root low on the thumb side, tip crossing over the
+// index/middle bulges — a power grip's thumb, not a cross pin. Built
+// as a vertex-tapered ellipsoid (a closed surface): two sweep-tube
+// attempts failed here — wherever the tube crossed the fist's surface
+// at a shallow angle, the rim shader lit the thin emerging slice as a
+// pale fin on the silhouette (thumb-less A/B render proved the tube
+// was the artifact). The ellipsoid emerges only through the FRONT
+// face, at a steep angle, everywhere along its length.
+function buildFistThumb(side) {
+  const th = -side; // thumb toward the midline
+  const g = new THREE.SphereGeometry(1, 22, 16);
+  g.scale(0.0245, 0.0100, 0.0078);
+  const p = g.attributes.position;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    // Taper toward the tip (+X local end): cross-section shrinks 38%.
+    const k = 1 - 0.38 * smooth01(0.0, 0.0245, v.x);
+    p.setXYZ(i, v.x, v.y * k, v.z * k);
+  }
+  g.computeVertexNormals();
+  // Long axis onto the front-face diagonal (root -> tip direction).
+  const ang = Math.atan2(0.032, -th * 0.034);
+  g.rotateZ(ang);
+  g.translate(th * 0.007, -0.002, 0.0275);
+  return colourise(g, PALETTE.skin, 0, 131);
+}
+
+// Assemble the fist in canonical space. No separate thumb nail: as a
+// proud ellipsoid it read as a stuck-on dot at close range; the groove
+// shading carries the finger read on its own.
+function buildFist(km, side) {
+  const grp = new THREE.Group();
+  grp.add(new THREE.Mesh(mergeGeos([buildFistGeo(side), buildFistThumb(side)]), km.skin));
+  return grp;
+}
+
+function buildHand(km, side, gripKind) {
+  const grp = new THREE.Group();
+  const skinParts = [], nailParts = [];
+  const palmPts = [
+    [0.0160, -0.108], [0.0245, -0.098], [0.0290, -0.074], [0.0305, -0.045],
+    [0.0275, -0.020], [0.0215, 0.004], [0.0200, 0.020], [0.0205, 0.034],
+  ].map(([r, y]) => new THREE.Vector2(r, y));
+  const palm = new THREE.LatheGeometry(palmPts, 22);
+  palm.scale(1, 1, 0.62);
+  palm.computeVertexNormals();
+  skinParts.push(colourise(palm, PALETTE.skin, 0, 91));
+  const thSign = -side; // thumb toward the midline, palm forward
+  // Mounds sit mostly INSIDE the palm volume (proud by ~3 mm only) so
+  // they read as palm flesh, not as balls glued onto the surface.
+  const thenar = ellipsoid(0.0120, 0.023, 0.0100);
+  thenar.translate(thSign * 0.0195, -0.048, 0.002);
+  skinParts.push(colourise(thenar, PALETTE.skin, 0, 93));
+  const hypo = ellipsoid(0.0095, 0.020, 0.0085);
+  hypo.translate(-thSign * 0.0200, -0.050, 0.001);
+  skinParts.push(colourise(hypo, PALETTE.skin, 0, 94));
+
+  if (gripKind) {
+    // ---- sculpted fist, oriented onto the tool's handle axis ----
+    const fist = buildFist(km, side);
+    if (gripKind === 'axe') {
+      // Canonical +X must lie on the axe haft: the haft direction in
+      // hand space is the axe's own tilt (AXE_TILT) applied to +Y.
+      const d = new THREE.Vector3(0, 1, 0).applyEuler(new THREE.Euler(...AXE_TILT)).normalize();
+      const zA = new THREE.Vector3(0, 0, 1).addScaledVector(d, -d.z).normalize();
+      const yA = new THREE.Vector3().crossVectors(zA, d);
+      fist.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(d, yA, zA));
+      fist.position.set(0, GRIP_CY, GRIP_CZ);
+    } else {
+      // Lantern: the bail already runs along X at the pocket. Lift the
+      // mass a touch so the wire sits in the finger curl, knuckles above.
+      fist.position.set(0, GRIP_CY + 0.004, GRIP_CZ - 0.002);
+    }
+    grp.add(new THREE.Mesh(mergeGeos(skinParts), km.skin));
+    grp.add(fist);
+    if (side < 0) grp.add(buildWatch(km));
+    return grp;
+  }
+
+  // ---- relaxed hand: smooth tapered finger sweeps, no ball joints ----
+  const fingers = [
+    { x: -0.0235, total: 0.079, s: 0.96 }, { x: -0.0078, total: 0.085, s: 1.0 },
+    { x: 0.0078, total: 0.076, s: 0.97 }, { x: 0.0235, total: 0.060, s: 0.88 },
+  ];
+  const relaxed = [0.32, 0.50, 0.66]; // cumulative direction angles
+  for (let f = 0; f < 4; f++) {
+    const { x, total, s } = fingers[f];
+    const fan = (f - 1.5) * 0.014; // near-parallel, slight natural fan
+    const segs = [total * 0.44, total * 0.32, total * 0.24];
+    const joints = [[x, -0.098, 0.006]];
+    let jx = x, jy = -0.098, jz = 0.006, tipA = 0;
+    for (let sg = 0; sg < 3; sg++) {
+      const A = relaxed[sg];
+      jx += fan * segs[sg] * 0.5;
+      jy -= Math.cos(A) * segs[sg];
+      jz += Math.sin(A) * segs[sg];
+      joints.push([jx, jy, jz]);
+      tipA = A;
+    }
+    // Subdivide the joint polyline so the sweep bends at the knuckles
+    // instead of kinking around exposed joint balls.
+    const path = [joints[0]];
+    for (let sg = 0; sg < 3; sg++) {
+      const a = joints[sg], b = joints[sg + 1];
+      path.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], b);
+    }
+    const r0 = 0.0088 * s;
+    const profile = [
+      { t: 0, r: 0.0020 }, { t: 0.08, r: r0 }, { t: 0.30, r: r0 * 0.95 }, { t: 0.55, r: 0.0078 * s },
+      { t: 0.80, r: 0.0066 * s }, { t: 0.93, r: 0.0052 * s }, { t: 1, r: 0.0016 },
+    ];
+    skinParts.push(colourise(sweepPath(path, profile, { rings: 24, radial: 11 }), PALETTE.skin, 0, 95));
+    // Nail just behind the fingertip, on the back of the last segment.
+    const tip = joints[3];
+    const nail = ellipsoid(0.0052, 0.0068, 0.0020);
+    nail.rotateX(Math.PI - tipA);
+    nail.translate(tip[0], tip[1] + Math.cos(tipA) * 0.004, tip[2] - Math.sin(tipA) * 0.004 - 0.001);
+    nailParts.push(colourise(nail, shade(PALETTE.skin, PALETTE.rustLining, 0.30), 0, 96));
+  }
+  // Thumb: one tapered sweep, opposed and relaxed.
+  const tb = [thSign * 0.026, -0.040, 0.008];
+  const tm = [tb[0] + thSign * 0.014, tb[1] - 0.026, tb[2] + 0.010];
+  const tt = [tm[0] - thSign * 0.004, tm[1] - 0.022, tm[2] + 0.012];
+  const thumbProfile = [
+    { t: 0, r: 0.0016 }, { t: 0.10, r: 0.0095 }, { t: 0.45, r: 0.0092 }, { t: 0.78, r: 0.0078 }, { t: 1, r: 0.0018 },
+  ];
+  skinParts.push(colourise(sweepPath([tb, [(tb[0] + tm[0]) / 2, (tb[1] + tm[1]) / 2, (tb[2] + tm[2]) / 2], tm, [(tm[0] + tt[0]) / 2, (tm[1] + tt[1]) / 2, (tm[2] + tt[2]) / 2], tt], thumbProfile, { rings: 20, radial: 11 }), PALETTE.skin, 0, 97));
+  const tnail = ellipsoid(0.0056, 0.0072, 0.0020);
+  tnail.rotateX(0.9);
+  tnail.translate(tt[0], tt[1] + 0.002, tt[2] - 0.004);
+  nailParts.push(colourise(tnail, shade(PALETTE.skin, PALETTE.rustLining, 0.30), 0, 99));
+  grp.add(new THREE.Mesh(mergeGeos(skinParts), km.skin));
+  grp.add(new THREE.Mesh(mergeGeos(nailParts), km.lip));
+  if (side < 0) grp.add(buildWatch(km));
+  return grp;
+}
+
+// Wrist watch (record: left wrist). RESCUE: the strap is an ellipse
+// fitted to the lathe wrist (x r 0.0255 / z r 0.0158 at hand-local
+// y -0.012) and the case sits flat on the DORSAL side — the old design
+// mounted the case on an X-axis stalk beside the wrist, where it read
+// as a black bolt / floating ring in every close-up.
+function buildWatch(km) {
+  const grp = new THREE.Group();
+  const strapGeo = new THREE.TorusGeometry(0.0258, 0.0048, 8, 22).rotateX(Math.PI / 2);
+  strapGeo.scale(1, 1, 0.62);
+  const strap = new THREE.Mesh(strapGeo, km.strap);
+  strap.position.y = -0.012;
+  grp.add(strap);
+  const caseMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.0138, 0.0138, 0.0062, 20).rotateX(Math.PI / 2).translate(0, -0.012, -0.0168), km.metal);
+  grp.add(caseMesh);
+  const face = new THREE.Mesh(new THREE.CircleGeometry(0.0112, 20).rotateY(Math.PI).translate(0, -0.012, -0.0200), km.watchFace);
+  grp.add(face);
+  return grp;
+}
+
+// One arm: jacket sleeve sweep + ribbed cuff + hand, in shoulder-local
+// space. Shoulder at the group origin, arm hanging down -Y.
+function buildArm(km, side, gripKind) {
+  const group = new THREE.Group();
+  const path = [[side * -0.055, 0.040, 0], [side * 0.002, -0.10, 0.002], [side * 0.030, -0.31, 0.008], [side * 0.016, -0.615, 0.020]];
+  const sweep = sweepPath(path, ARM_PROFILE_V3, { rings: 18, radial: 20 });
+  colourise(sweep, SLATE, 0.04, 101);
+  const parts = [sweep];
+  const cuff = new THREE.TorusGeometry(0.0278, 0.0058, 10, 20);
+  cuff.rotateX(Math.PI / 2);
+  cuff.translate(side * 0.016, -0.604, 0.020);
+  parts.push(colourise(cuff, shade(SLATE, 0x1e2a30, 0.30), 0, 103));
+  group.add(new THREE.Mesh(mergeGeos(parts), km.jacket));
+  const hand = buildHand(km, side, gripKind);
+  hand.position.set(side * 0.016, -0.615, 0.020);
+  group.add(hand);
+  return { group, hand, wrist: new THREE.Vector3(side * 0.016, -0.615, 0.020) };
+}
+
+// Hurricane lantern, card 13: font, burner, onion globe, guard wires, air tubes,
+// top cap, bail. Group origin at the bail hinge; body hangs below.
+function buildLantern(mats) {
+  const g = new THREE.Group();
+  const toon = [];
+  const brass = [];
+  // Bail: half-torus arc above the cap.
+  const bail = new THREE.TorusGeometry(0.055, 0.006, 6, 18, Math.PI);
+  brass.push(colourise(bail, PALETTE.brass, 0, 111));
+  // Top cap: truncated cone.
+  const cap = new THREE.CylinderGeometry(0.0225, 0.0425, 0.045, 12);
+  cap.translate(0, -0.045, 0);
+  brass.push(colourise(cap, PALETTE.brass, 0, 112));
+  // Air tubes: two arcs from the cap down to the burner.
+  for (const sx of [-1, 1]) {
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sx * 0.040, -0.055, 0),
+      new THREE.Vector3(sx * 0.055, -0.10, 0),
+      new THREE.Vector3(sx * 0.045, -0.155, 0),
+      new THREE.Vector3(sx * 0.028, -0.175, 0),
+    ]);
+    brass.push(colourise(new THREE.TubeGeometry(curve, 10, 0.006, 6), PALETTE.brass, 0, 113));
+  }
+  // Guard wires: three vertical arcs around the globe.
+  for (let w = 0; w < 3; w++) {
+    const wire = new THREE.TorusGeometry(0.050, 0.0035, 5, 14, Math.PI * 0.9);
+    wire.rotateY((w * Math.PI) / 3);
+    wire.rotateZ(Math.PI * 0.05);
+    wire.translate(0, -0.115, 0);
+    brass.push(colourise(wire, PALETTE.brass, 0, 114));
+  }
+  // Burner + wick knob.
+  const burner = new THREE.CylinderGeometry(0.0275, 0.0275, 0.03, 12);
+  burner.translate(0, -0.175, 0);
+  brass.push(colourise(burner, PALETTE.brass, 0, 115));
+  const knob = new THREE.CylinderGeometry(0.007, 0.007, 0.02, 8);
+  knob.rotateZ(Math.PI / 2);
+  knob.translate(0.035, -0.175, 0);
+  brass.push(colourise(knob, PALETTE.brass, 0, 116));
+  // Oil font: lathe, bottom-heavy.
+  const fontPts = [
+    new THREE.Vector2(0.001, -0.235), new THREE.Vector2(0.055, -0.235),
+    new THREE.Vector2(0.065, -0.215), new THREE.Vector2(0.050, -0.195),
+    new THREE.Vector2(0.055, -0.190), new THREE.Vector2(0.001, -0.190),
+  ];
+  const font = new THREE.LatheGeometry(fontPts, 14);
+  brass.push(colourise(font, PALETTE.brass, 0, 117));
+  const toonMesh = new THREE.Mesh(mergeGeos(toon), mats.toon);
+  const brassMesh = new THREE.Mesh(mergeGeos(brass), mats.brass);
+  // Glass globe + flame: the one warm accent, unlit material.
+  const globePts = [
+    new THREE.Vector2(0.020, -0.158), new THREE.Vector2(0.030, -0.15),
+    new THREE.Vector2(0.042, -0.13), new THREE.Vector2(0.0475, -0.105),
+    new THREE.Vector2(0.042, -0.085), new THREE.Vector2(0.030, -0.065),
+  ];
+  const globe = new THREE.LatheGeometry(globePts, 14);
+  const globeMesh = new THREE.Mesh(globe, mats.warm);
+  const flame = ellipsoid(0.011, 0.019, 0.011);
+  flame.translate(0, -0.125, 0);
+  const flameMesh = new THREE.Mesh(flame, mats.warm);
+  g.add(toonMesh, brassMesh, globeMesh, flameMesh);
+  return g;
+}
+
+// Axe: the keeper's only tool. RESCUE: built around the grip point —
+// the group origin IS the fist pocket centre of the holding hand, and
+// the fist sits close under the head as the brief demands: handle runs
+// +0.20 above the fist (into the head) and only -0.10 below it (a
+// natural short butt); the head sits above the fist, blade facing
+// forward (+Z, away from the body). The old build hung the whole axe
+// from a point 0.20 above the wrist with the blade on TOP of the head
+// block, so in pose it floated beside the arm like a hammer on a stick
+// growing out of the hand.
+function buildAxe(mats) {
+  const g = new THREE.Group();
+  const handle = new THREE.CylinderGeometry(0.0155, 0.0170, 0.30, 10);
+  handle.translate(0, 0.05, 0);
+  const handleMesh = new THREE.Mesh(colourise(handle, PALETTE.driftwood, 0.04, 121), mats.toon);
+  const headBlock = new THREE.BoxGeometry(0.026, 0.078, 0.070);
+  headBlock.translate(0, 0.152, 0.006);
+  const blade = new THREE.BoxGeometry(0.020, 0.070, 0.026);
+  blade.rotateX(0.10);
+  blade.translate(0, 0.150, 0.044);
+  const edge = new THREE.BoxGeometry(0.0205, 0.064, 0.007);
+  edge.rotateX(0.10);
+  edge.translate(0, 0.150, 0.0585);
+  const headMesh = new THREE.Mesh(mergeGeos([
+    colourise(headBlock, shade(PALETTE.rock, 0x1e2a30, 0.3), 0, 122),
+    colourise(blade, shade(PALETTE.rock, 0x1e2a30, 0.15), 0, 124),
+    colourise(edge, PALETTE.rock, 0, 123),
+  ]), mats.toon);
+  g.add(handleMesh, headMesh);
+  return g;
+}
+
+
+// Jeans top: pelvis lathe + waistband + button + fly + pocket slits +
+// back pockets, in body space (the jacket hem covers the waistband,
+// fly and pocket tops peek below it — contemporary fit).
+function buildJeansTop(km) {
+  const prof = [[0.855, 0.136], [0.92, 0.147], [0.98, 0.145], [1.03, 0.138]];
+  const g = new THREE.LatheGeometry(prof.map(([y, r]) => new THREE.Vector2(r, y)), 26);
+  g.scale(1, 1, 0.76);
+  g.computeVertexNormals();
+  const parts = [colourise(g, INDIGO, 0.04, 151)];
+  const band = new THREE.CylinderGeometry(0.140, 0.142, 0.034, 26, 1, true);
+  band.scale(1, 1, 0.76);
+  band.translate(0, 1.012, 0);
+  parts.push(colourise(band, shade(INDIGO, 0x1e2a30, 0.25), 0.02, 152));
+  const fly = new THREE.BoxGeometry(0.013, 0.068, 0.0035);
+  fly.translate(0, 0.945, 0.1055);
+  parts.push(colourise(fly, shade(INDIGO, 0x1e2a30, 0.30), 0, 153));
+  for (const sx of [-1, 1]) {
+    const slit = new THREE.BoxGeometry(0.050, 0.007, 0.003);
+    slit.rotateZ(sx * -0.35);
+    slit.rotateY(sx * 0.55);
+    slit.translate(sx * 0.098, 0.952, 0.0845);
+    parts.push(colourise(slit, PALETTE.reedDark, 0, 154));
+    const bp = new THREE.BoxGeometry(0.052, 0.058, 0.004);
+    bp.rotateY(sx * -0.15);
+    bp.translate(sx * 0.060, 0.945, -0.1025);
+    parts.push(colourise(bp, shade(INDIGO, 0x1e2a30, 0.18), 0.02, 155));
+  }
+  const grp = new THREE.Group();
+  grp.add(new THREE.Mesh(mergeGeos(parts), km.denim));
+  const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.005, 12).rotateX(Math.PI / 2).translate(0, 1.012, 0.1075), km.metal);
+  grp.add(btn);
+  return grp;
+}
+
+// Layered sneaker (record: outsole / midsole / knit upper / toe cap /
+// heel counter / tongue / 4 lace bars / collar), sole bottom at local 0.
+function buildSneaker(km) {
+  const parts = [];
+  const sole = ellipsoid(0.052, 0.016, 0.135);
+  sole.translate(0, 0.016, 0.028);
+  parts.push(colourise(sole, 0xe8e8e2, 0.02, 131));
+  const mid = ellipsoid(0.053, 0.010, 0.136);
+  mid.translate(0, 0.036, 0.028);
+  parts.push(colourise(mid, 0xf2f2ee, 0.02, 132));
+  const upper = ellipsoid(0.048, 0.037, 0.117);
+  upper.translate(0, 0.064, 0.016);
+  parts.push(colourise(upper, SHOE_GREY, 0.03, 133));
+  const toe = ellipsoid(0.046, 0.025, 0.050);
+  toe.translate(0, 0.050, 0.082);
+  parts.push(colourise(toe, shade(SHOE_GREY, 0xffffff, 0.25), 0.02, 134));
+  const heel = ellipsoid(0.046, 0.033, 0.040);
+  heel.translate(0, 0.062, -0.052);
+  parts.push(colourise(heel, shade(SHOE_GREY, 0x1e2a30, 0.18), 0.02, 135));
+  const tongue = new THREE.BoxGeometry(0.030, 0.052, 0.011);
+  tongue.rotateX(-0.42);
+  tongue.translate(0, 0.096, 0.026);
+  parts.push(colourise(tongue, shade(SHOE_GREY, 0x1e2a30, 0.08), 0.02, 136));
+  for (let l = 0; l < 4; l++) {
+    const lace = new THREE.BoxGeometry(0.037, 0.0055, 0.010);
+    lace.rotateX(-0.42);
+    lace.translate(0, 0.090 - l * 0.0075, 0.042 + l * 0.0115);
+    parts.push(colourise(lace, 0xf2f2ee, 0, 137));
+  }
+  const collar = new THREE.TorusGeometry(0.0335, 0.008, 8, 18);
+  collar.rotateX(Math.PI / 2);
+  collar.translate(0, 0.099, -0.008);
+  parts.push(colourise(collar, shade(SHOE_GREY, 0x1e2a30, 0.30), 0.02, 138));
+  return new THREE.Mesh(mergeGeos(parts), km.shoe);
+}
+
+// One leg: jeans sweep (record profile: thigh peak -> knee -> calf ->
+// ankle) + double cuff folds + sneaker, in hip-local space.
+const LEG_PROFILE_V3 = [
+  { t: 0, r: 0.080 }, { t: 0.10, r: 0.087 }, { t: 0.28, r: 0.073 },
+  { t: 0.47, r: 0.057 }, { t: 0.62, r: 0.061 }, { t: 0.82, r: 0.046 }, { t: 1, r: 0.036 },
+];
+function buildLeg(km, side) {
+  const group = new THREE.Group();
+  const path = [[0, 0, 0], [side * 0.004, -0.40, 0.008], [0, -0.80, 0.016]];
+  const sweep = sweepPath(path, LEG_PROFILE_V3, { rings: 16, radial: 20 });
+  colourise(sweep, INDIGO, 0.04, 141);
+  const parts = [sweep];
+  for (let c = 0; c < 2; c++) {
+    const cuff = new THREE.TorusGeometry(0.0395, 0.006, 8, 18);
+    cuff.rotateX(Math.PI / 2);
+    cuff.translate(0, -0.772 - c * 0.021, 0.016);
+    parts.push(colourise(cuff, shade(INDIGO, 0xffffff, 0.10), 0.02, 142));
+  }
+  group.add(new THREE.Mesh(mergeGeos(parts), km.denim));
+  const shoe = buildSneaker(km);
+  shoe.position.set(0, -0.90, 0.016);
+  group.add(shoe);
+  return { group };
+}
+
+// ---------------------------------------------------------------- keeper assembly
+export function createKeeper(textures) {
+  const mats = makeMats(textures || {}); // lantern + axe keep their proven materials
+  const km = makeKeeperMats();
+  const group = new THREE.Group();
+  const body = new THREE.Group();
+  group.add(body);
+
+  // Head: pivot at the neck joint so stabilise rotates around the neck.
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, HEAD_PIVOT_Y, 0);
+  const headLocal = HEAD_CY - HEAD_PIVOT_Y;
+  const skull = new THREE.Mesh(sculptHeadGeometry(), km.skinHead);
+  skull.position.y = headLocal;
+  const face = buildFace(km);
+  face.position.y = headLocal;
+  const hair = new THREE.Mesh(buildHairGeo(), km.hair);
+  hair.position.y = headLocal;
+  headPivot.add(skull, face, hair);
+  body.add(headPivot);
+
+  // Neck + trapezius slopes + Adam's apple (record: slight 喉结).
+  const neckParts = [buildNeckGeo()];
+  for (const sx of [-1, 1]) {
+    const trap = ellipsoid(0.058, 0.024, 0.042);
+    trap.rotateZ(sx * -0.35);
+    trap.translate(sx * 0.052, 1.488, -0.006);
+    neckParts.push(colourise(trap, PALETTE.skin, 0.02, 52));
+  }
+  const apple = ellipsoid(0.010, 0.008, 0.0045);
+  apple.translate(0, 1.540, 0.0465);
+  neckParts.push(colourise(apple, PALETTE.skin, 0.02, 53));
+  body.add(new THREE.Mesh(mergeGeos(neckParts), km.skin));
+
+  // Torso + jeans top: the contemporary outfit.
+  body.add(buildTorso(km));
+  body.add(buildJeansTop(km));
+
+  // Arms. Right arm hangs slightly raised so the lantern clears the hem.
+  // FIST REWORK: both hands end in sculpted fists centred on the grip
+  // pocket, and the tools are placed on the pocket (below).
+  const armL = buildArm(km, -1, 'axe'); // left fist grips the axe (+ watch)
+  const armR = buildArm(km, 1, 'lantern'); // right fist hook-grips the lantern bail
+  armL.group.position.set(-SHOULDER_X, 1.430, 0);
+  armR.group.position.set(SHOULDER_X, 1.430, 0);
+  armR.group.rotation.x = -0.25;
+  body.add(armL.group, armR.group);
+
+  // Lantern: the pivot sits ON the right fist's grip pocket, and the
+  // bail apex (lantern-local +0.055 x scale 0.93 = +0.051) lands exactly
+  // on it — the wire passes through the closed fist and the lamp hangs
+  // below it. poseKeeper swings the pivot around the fist, as held.
+  const lanternPivot = new THREE.Group();
+  lanternPivot.position.set(armR.wrist.x, armR.wrist.y + GRIP_CY, armR.wrist.z + GRIP_CZ);
+  lanternPivot.scale.setScalar(0.93);
+  const lantern = buildLantern(mats);
+  lantern.position.y = -0.051; // bail apex in the gripping fist
+  lanternPivot.add(lantern);
+  armR.group.add(lanternPivot);
+
+  // Axe, gripped in the left fist: origin on the grip pocket, head
+  // tilted forward (blade out/down-forward), butt kicked slightly
+  // outward so the short tail clears the thigh. The fist was
+  // basis-rotated onto this same AXE_TILT haft direction in buildHand.
+  const axe = buildAxe(mats);
+  axe.position.set(armL.wrist.x, armL.wrist.y + GRIP_CY, armL.wrist.z + GRIP_CZ);
+  axe.rotation.set(...AXE_TILT);
+  armL.group.add(axe);
+
+  // Legs.
+  const legL = buildLeg(km, -1);
+  const legR = buildLeg(km, 1);
+  legL.group.position.set(-HIP_X, HIP_Y, 0);
+  legR.group.position.set(HIP_X, HIP_Y, 0);
+  body.add(legL.group, legR.group);
+
+  // No coat skirt in the modern outfit: poseKeeper's skirt spring keeps
+  // its contract field as an empty waist pivot (nothing visual to swing).
+  const skirt = new THREE.Group();
+  skirt.position.y = 0.98;
+  body.add(skirt);
+
+  const rig = {
+    group, body, headPivot, armL: armL.group, armR: armR.group,
+    legL: legL.group, legR: legR.group, skirt, lanternPivot, axe,
+    position: group.position, pos: group.position, // .pos aliases .position (shots.js place() uses .pos)
+    species: 'keeper', phase: 0, pose: 'idle',
+    swingT: -1, buildT: -1, hitFlash: 0, lanternSwing: 0, swingHitDone: false,
+    hp: 100, _skirtX: 0, _skirtV: 0,
+    _flashMats: [km.skin, km.skinHead, km.hair, km.jacket, km.denim, km.tee, km.shoe],
+  };
+  return rig;
+}
+// ---------------------------------------------------------------- crab
+export function createCrab() {
+  const mats = makeMats({});
+  const spec = SPECIES.crab || {};
+  const group = new THREE.Group();
+  const body = new THREE.Group();
+  group.add(body);
+  const rng = mulberry(1103);
+  const shellHex = PALETTE.crabShell;
+
+  // Shell: flattened hemisphere in three slope zones + rim teeth + skirt.
+  const shell = new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2);
+  {
+    const p = shell.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const y01 = p.getY(i); // 0..1 up the dome
+      const band = y01 > 0.66 ? 1.0 : y01 > 0.33 ? 0.97 : 0.93;
+      p.setX(i, p.getX(i) * band);
+      p.setZ(i, p.getZ(i) * band);
+    }
+    shell.scale(0.55, 0.45, 0.425);
+    shell.translate(0, 0.02, 0);
+    shell.computeVertexNormals();
+  }
+  const shellParts = [colourise(shell, shellHex, 0.04, 201)];
+  // Rim teeth: 12 small cones along the front half rim, shrinking rearward.
+  for (let t = 0; t < 12; t++) {
+    const a = (-0.85 + (t / 11) * 1.7);
+    const s = 1 - Math.abs(t - 5.5) / 11;
+    const tooth = new THREE.ConeGeometry(0.016 + 0.008 * s, 0.045 + 0.02 * s, 5);
+    tooth.rotateX(0.5);
+    tooth.translate(Math.sin(a) * 0.52, 0.06, Math.cos(a) * 0.40);
+    shellParts.push(colourise(tooth, shade(shellHex, 0x1e2a30, 0.3), 0, 202));
+  }
+  // Skirt ring under the shell edge, hiding the leg roots. Elliptical
+  // (z-scaled 0.425/0.55) so it tucks under the shell front and back.
+  const skirt = new THREE.CylinderGeometry(0.50, 0.44, 0.08, 20, 1, true);
+  skirt.scale(1, 1, 0.425 / 0.55);
+  skirt.translate(0, 0.06, 0);
+  shellParts.push(colourise(skirt, shade(shellHex, 0x1e2a30, 0.35), 0.03, 203));
+  // Shell bumps + two groove arcs on the dome.
+  for (let b = 0; b < 14; b++) {
+    const a = rng() * Math.PI * 2, rr = rng() * 0.30;
+    const bx = Math.cos(a) * rr, bz = Math.sin(a) * rr;
+    const by = 0.02 + 0.45 * Math.sqrt(Math.max(0, 1 - (bx / 0.55) ** 2 - (bz / 0.425) ** 2));
+    // Clamp the bump so its tip never exceeds the card's 0.47 total height.
+    const bh = Math.min(0.02 + rng() * 0.012, Math.max(0.008, 0.47 - by));
+    const bump = new THREE.ConeGeometry(0.010 + rng() * 0.010, bh, 5);
+    bump.translate(bx, by, bz);
+    shellParts.push(colourise(bump, shade(shellHex, 0x1e2a30, 0.2), 0, 204));
+  }
+  // Grooves: tubes laid on the dome surface at fixed height (an arc of the
+  // ellipsoid's latitude), so they hug the shell instead of floating above it.
+  function domeGroove(y, a0, a1) {
+    const k = Math.sqrt(Math.max(0, 1 - ((y - 0.02) / 0.45) ** 2));
+    const pts = [];
+    for (let i = 0; i <= 20; i++) {
+      const a = a0 + (a1 - a0) * (i / 20);
+      pts.push(new THREE.Vector3(Math.cos(a) * 0.55 * k, y, Math.sin(a) * 0.425 * k));
+    }
+    return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 20, 0.006, 5, false);
+  }
+  shellParts.push(colourise(domeGroove(0.35, 0.77, 1.37), shade(shellHex, 0x1e2a30, 0.5), 0, 205));
+  shellParts.push(colourise(domeGroove(0.35, Math.PI - 1.37, Math.PI - 0.77), shade(shellHex, 0x1e2a30, 0.5), 0, 206));
+  body.add(new THREE.Mesh(mergeGeos(shellParts), mats.toon));
+
+  // Eye stalks: two pivots so setEyes can fold them flat for day mode.
+  const stalkL = new THREE.Group(), stalkR = new THREE.Group();
+  for (const [pivot, sx] of [[stalkL, -1], [stalkR, 1]]) {
+    pivot.position.set(sx * 0.12, 0.35, 0.30);
+    const stalk = tubeBetween([0, 0, 0], [sx * 0.02, 0.085, 0.03], 0.010, 6);
+    pivot.add(new THREE.Mesh(colourise(stalk, shellHex, 0.03, 206), mats.toon));
+    const eye = new THREE.Mesh(ellipsoid(0.028, 0.028, 0.028).translate(sx * 0.02, 0.095, 0.032), mats.warm);
     pivot.add(eye);
-    pivot.rotation.x = -0.42;
-    stalks[side < 0 ? 'stalkL' : 'stalkR'] = pivot;
+    body.add(pivot);
   }
-  Object.assign(joints, stalks);
-  // claws: capsule arm, ellipsoid palm, one fixed finger + one thumb on a
-  // pivot (the snap). Left claw 1.35x the right.
-  for (const side of [-1, 1]) {
-    const clawG = new THREE.Group();
-    clawG.position.set(side * 0.30, -0.03, 0.24);
-    shellG.add(clawG);
-    const k = side < 0 ? 1.35 : 1;
-    clawG.add(segMesh(new THREE.Vector3(0, 0, 0), new THREE.Vector3(side * 0.10, -0.03, 0.10), 0.034, limbMat));
-    const palm = ball(0.075 * k, 0.058 * k, 0.105 * k, limbMat);
-    palm.position.set(side * 0.13, -0.045, 0.13);
-    clawG.add(palm);
-    const finger = ball(0.030 * k, 0.026 * k, 0.09 * k, limbMat);
-    finger.position.set(side * 0.155, -0.035, 0.24);
-    finger.rotation.y = side * 0.15;
-    clawG.add(finger);
-    const thumb = new THREE.Group();
-    thumb.position.set(side * 0.085, -0.05, 0.16);
-    clawG.add(thumb);
-    const thumbMesh = ball(0.024 * k, 0.022 * k, 0.075 * k, limbMat);
-    thumbMesh.position.set(side * 0.012, 0, 0.045);
-    thumb.add(thumbMesh);
-    joints[side < 0 ? 'clawL' : 'clawR'] = thumb;
+
+  // Claws: asymmetric by design (left 1.35x, blunt teeth; right slender).
+  function buildClaw(side, scale) {
+    const claw = new THREE.Group();
+    claw.position.set(side * 0.45, 0.16, 0.32);
+    const parts = [];
+    const arm = tubeBetween([0, 0, 0], [side * 0.10, -0.04, 0.10], 0.030 * scale, 8);
+    parts.push(colourise(arm, shellHex, 0.03, 207));
+    const palm = ellipsoid(0.055 * scale, 0.045 * scale, 0.10 * scale);
+    palm.translate(side * 0.12, -0.05, 0.16);
+    parts.push(colourise(palm, shellHex, 0.03, 208));
+    const fixed = new THREE.ConeGeometry(0.018 * scale, 0.09 * scale, 6);
+    fixed.rotateX(Math.PI / 2 - 0.25);
+    fixed.translate(side * 0.12, -0.05, 0.26);
+    parts.push(colourise(fixed, shade(shellHex, 0x1e2a30, 0.25), 0, 209));
+    claw.add(new THREE.Mesh(mergeGeos(parts), mats.toon));
+    const mover = new THREE.Group();
+    mover.position.set(side * 0.12, -0.03, 0.24);
+    const finger = new THREE.ConeGeometry(0.014 * scale, 0.075 * scale, 6);
+    finger.rotateX(Math.PI / 2 - 0.5);
+    finger.translate(0, 0.01, 0.035);
+    mover.add(new THREE.Mesh(colourise(finger, shade(shellHex, 0x1e2a30, 0.25), 0, 210), mats.toon));
+    claw.add(mover);
+    return { claw, mover };
   }
-  // walking legs: three segments a side, feet spread to the 1.94 m ellipse
-  for (const side of [-1, 1]) {
-    for (let i = 0; i < 3; i++) {
-      const hip = new THREE.Group();
-      hip.position.set(side * 0.44, 0.20, 0.17 - i * 0.17);
-      group.add(hip);
-      const reach = 0.53 - Math.abs(i - 1) * 0.04; // foot lands at |x| ~ 0.97 in world
-      const zOff = (i - 1) * 0.10;
-      hip.add(segMesh(new THREE.Vector3(0, 0, 0), new THREE.Vector3(side * reach * 0.45, 0.045, zOff * 0.4), 0.023, limbMat));
-      hip.add(segMesh(new THREE.Vector3(side * reach * 0.45, 0.045, zOff * 0.4), new THREE.Vector3(side * reach * 0.78, -0.115, zOff * 0.8), 0.019, limbMat));
-      hip.add(segMesh(new THREE.Vector3(side * reach * 0.78, -0.115, zOff * 0.8), new THREE.Vector3(side * reach, -0.20, zOff), 0.014, limbMat));
-      hip.userData.phase = i * 2.1 + (side > 0 ? Math.PI : 0);
-      joints.legs.push(hip);
+  const clawL = buildClaw(-1, 1.35);
+  const clawR = buildClaw(1, 1.0);
+  body.add(clawL.claw, clawR.claw);
+
+  // Legs: 3 pairs (6 legs, GDD + card), three segments each, tips on a wide ellipse.
+  function buildLegSide(side) {
+    const legGroup = new THREE.Group();
+    const parts = [];
+    for (let l = 0; l < 3; l++) {
+      const z = -0.28 + l * 0.28;
+      const hip = [side * 0.35, 0.14, z];
+      const knee = [side * 0.66, 0.10, z + 0.02];
+      const ankle = [side * 0.86, 0.03, z];
+      const tip = [side * 0.95, 0.005, z];
+      parts.push(colourise(tubeBetween(hip, knee, 0.020, 6), shellHex, 0.03, 211));
+      parts.push(colourise(tubeBetween(knee, ankle, 0.015, 6), shellHex, 0.03, 212));
+      const tipCap = ellipsoid(0.022, 0.008, 0.010);
+      tipCap.translate(tip[0], 0.008, tip[2]);
+      parts.push(colourise(tipCap, shade(shellHex, 0x1e2a30, 0.3), 0, 213));
     }
+    legGroup.add(new THREE.Mesh(mergeGeos(parts), mats.toon));
+    return legGroup;
   }
-  return {
-    group, joints, mats: { shellMat, limbMat, eyeMat }, flashMats: [shellMat, limbMat],
-    kind: 'crab',
+  const legL = buildLegSide(-1);
+  const legR = buildLegSide(1);
+  body.add(legL, legR);
+
+  const rig = {
+    group, body, position: group.position, pos: group.position,
+    species: 'crab', phase: 0, hitFlash: 0,
+    hp: (spec && spec.hp) || 16,
+    legL, legR, clawL: clawL.mover, clawR: clawR.mover,
+    stalkL, stalkR,
+    _flashMats: [mats.toon],
     setEyes(up) {
-      const rx = up ? -0.42 : 0.62;
-      joints.stalkL.rotation.x = rx; joints.stalkR.rotation.x = rx;
+      const fold = up ? 0 : 1.25; // folded: stalk height 0.095*cos(1.25) = 0.030
+      stalkL.rotation.x = fold;
+      stalkR.rotation.x = fold;
     },
   };
+  rig.setEyes(true);
+  return rig;
 }
 
-// ---------------------------------------------------------------------------
-// Reed stalker (card 9): five humped spine segments, a coat of reed strips
-// hanging from the shoulders, arms long enough that the fingertips pass the
-// knees (shoulder 1.96 m, arm 1.30 m, fingertips at 0.49 m — knees at 0.64),
-// a narrow pelvis, two pin-point cyan eyes. The silhouette stays scarecrow-
-// thin, but every surface is a smooth swept volume — no sticks, no cones.
+// ---------------------------------------------------------------- stalker
 export function createStalker() {
-  const S = SPECIES.stalker;
-  const hideMat = toon({ color: PALETTE.stalkerHide }, 0x5a7a9a, 0.25);
-  const eyeMat = new THREE.MeshStandardMaterial({
-    color: PALETTE.stalkerHide, emissive: 0x7fd8ff, emissiveIntensity: 2.0, roughness: 0.3 });
-  hideMat.emissive = new THREE.Color(0xffffff); hideMat.emissiveIntensity = 0;
+  const mats = makeMats({});
+  const spec = SPECIES.stalker || {};
   const group = new THREE.Group();
-  const joints = {};
-  // legs: hip 1.32, knee 0.64, ankle 0
-  const hips = new THREE.Group(); hips.position.y = 1.32; group.add(hips);
-  const pelvis = ball(0.125, 0.088, 0.098, hideMat);
-  pelvis.position.y = 0.03; hips.add(pelvis);
-  for (const side of [-1, 1]) {
-    const leg = new THREE.Group();
-    leg.position.set(side * 0.085, 0.01, 0);
-    hips.add(leg);
-    const thigh = new THREE.Mesh(sweptLimb(S.limbProfiles.thigh, 10, 12), hideMat);
-    thigh.castShadow = true; leg.add(thigh);
-    const shin = new THREE.Group(); shin.position.y = -S.limbProfiles.thigh.len; leg.add(shin);
-    const shinMesh = new THREE.Mesh(sweptLimb(S.limbProfiles.shin, 10, 12), hideMat);
-    shinMesh.castShadow = true; shin.add(shinMesh);
-    for (const ts of [-1, 1]) {
-      shin.add(segMesh(new THREE.Vector3(ts * 0.012, -S.limbProfiles.shin.len + 0.015, 0.005),
-        new THREE.Vector3(ts * 0.034, -S.limbProfiles.shin.len - 0.005, 0.105), 0.011, hideMat));
-    }
-    joints[side < 0 ? 'legL' : 'legR'] = leg;
-    joints[side < 0 ? 'shinL' : 'shinR'] = shin;
-  }
-  // spine: five chained segments, each pitched +3 degrees — a 15-degree hump
-  let parent = new THREE.Group(); parent.position.y = 1.40; group.add(parent);
-  joints.spineBase = parent;
-  const segR = [0.082, 0.074, 0.064, 0.052, 0.040];
-  let topSeg = parent;
-  for (let i = 0; i < 5; i++) {
-    const seg = new THREE.Group();
-    if (i > 0) seg.position.y = 0.125;
-    seg.rotation.x = 0.052;
-    parent.add(seg);
-    const lump = ball(segR[i], segR[i] * 0.92, segR[i] * 0.9, hideMat, 14, 10);
-    lump.position.y = 0.05;
-    seg.add(lump);
-    parent = seg; topSeg = seg;
-  }
-  joints.spineTop = topSeg;
-  // reed-strip coat: 16 tapered tubes hanging from the shoulders, lengths
-  // 0.5-1.1 m. The group counter-pitches -0.26 rad so the strips hang plumb
-  // under the humped spine instead of tilting back with it.
-  const reeds = new THREE.Group(); reeds.position.y = 0.10; reeds.rotation.x = -0.26; topSeg.add(reeds);
-  reeds.userData.baseX = -0.26;
-  joints.reeds = reeds;
-  {
-    const rr = (() => { let s = 4242; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2 + rr() * 0.3;
-      const x0 = Math.cos(a) * 0.10, z0 = Math.sin(a) * 0.085;
-      const len = 0.5 + rr() * 0.6;
-      const curve = new THREE.QuadraticBezierCurve3(
-        new THREE.Vector3(x0, 0, z0),
-        new THREE.Vector3(x0 * 1.7, -len * 0.5, z0 * 1.3 + 0.02),
-        new THREE.Vector3(x0 * 2.6, -len, z0 * 1.6 + (rr() - 0.5) * 0.06));
-      const strip = new THREE.Mesh(tubeAlongCurve(curve, (t) => 0.0075 * (1 - t * 0.75), 8, 5), hideMat);
-      reeds.add(strip);
-    }
-  }
-  // arms from the top segment: shoulder ~1.96 m world once the hump settles.
-  // Each arm counter-pitches -0.26 rad so it hangs plumb (gravity), not
-  // tilted back with the spine; poseThreat adds gait on top of that base.
-  for (const side of [-1, 1]) {
-    const arm = new THREE.Group();
-    arm.position.set(side * 0.14, 0.065, 0.012);
-    arm.rotation.x = -0.26;
-    arm.userData.baseX = -0.26;
-    topSeg.add(arm);
-    const upper = new THREE.Mesh(sweptLimb(S.limbProfiles.upperArm, 10, 12), hideMat);
-    upper.castShadow = true; arm.add(upper);
-    const fore = new THREE.Group(); fore.position.y = -S.limbProfiles.upperArm.len; arm.add(fore);
-    const foreMesh = new THREE.Mesh(sweptLimb(S.limbProfiles.forearm, 10, 12), hideMat);
-    foreMesh.castShadow = true; fore.add(foreMesh);
-    for (let f = -1; f <= 1; f++) {
-      fore.add(segMesh(new THREE.Vector3(f * 0.016, -S.limbProfiles.forearm.len + 0.01, 0.004),
-        new THREE.Vector3(f * 0.030, -S.limbProfiles.forearm.len - 0.155, 0.018), 0.0058, hideMat));
-    }
-    joints[side < 0 ? 'armL' : 'armR'] = arm;
-    joints[side < 0 ? 'foreL' : 'foreR'] = fore;
-  }
-  // head: small sculpted skull; relative pitch 0.19 on top of the spine's
-  // 0.26 hump gives the card's 0.45 rad forward pitch in world terms
-  const headG = new THREE.Group();
-  headG.position.set(0, 0.19, 0.035);
-  headG.rotation.x = 0.19;
-  topSeg.add(headG);
-  joints.head = headG;
-  const head = sculptedHead(S.skull, hideMat);
-  head.scale.set(0.80, 1.16, 0.88);
-  head.position.y = 0.075;
-  headG.add(head);
-  for (const sx of [-1, 1]) {
-    const eye = ball(0.0105, 0.0105, 0.0105, eyeMat, 10, 8);
-    eye.position.set(sx * 0.027, 0.082, 0.088);
-    headG.add(eye);
-  }
-  group.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  return {
-    group, joints, mats: { hideMat, eyeMat }, flashMats: [hideMat], kind: 'stalker',
-    springs: { reedsX: makeSpring(48, 8), reedsZ: makeSpring(48, 8) },
-  };
-}
-// ---------------------------------------------------------------------------
-// Grey heron (card 10): the neck is a variable-radius tube swept along an S
-// curve — folded, never a straight cylinder; body a smooth ellipsoid; wings
-// in two segments with five rounded finger feathers; legs trailing 0.85 m
-// behind in flight. Wingspan 3.41 m.
-export function createHeron() {
-  const bodyMat = toon({ color: PALETTE.heronPale }, PALETTE.foam, 0.4);
-  const darkMat = toon({ color: PALETTE.rock }, PALETTE.foam, 0.5);
-  const beakMat = toon({ color: PALETTE.stalkerHide }, PALETTE.foam, 0.4);
-  bodyMat.emissive = new THREE.Color(0xffffff); bodyMat.emissiveIntensity = 0;
-  const group = new THREE.Group();
-  const joints = {};
-  const body = ball(0.17, 0.155, 0.50, bodyMat, 22, 16);
+  const body = new THREE.Group();
+  // Hunch pivots at the hips (y 1.32), not at the ground: the upper body
+  // (spine/head/reeds/arms) leans forward while the legs stay planted.
+  const upper = new THREE.Group();
+  upper.position.set(0, 1.32, 0);
+  upper.rotation.x = 0.12; // hunched spine, total hunch ~15 deg with the bowed path
+  body.add(upper);
   group.add(body);
-  const breast = ball(0.145, 0.135, 0.24, bodyMat, 18, 12);
-  breast.position.set(0, -0.035, 0.30); group.add(breast);
-  const tail = ball(0.155, 0.028, 0.21, darkMat, 16, 8);
-  tail.position.set(0, 0.045, -0.52); tail.rotation.x = 0.28; group.add(tail);
-  // neck: S-curve tube, radius swells at the throat
-  const neckG = new THREE.Group(); neckG.position.set(0, 0.03, 0.40); group.add(neckG);
-  joints.neck = neckG;
-  const neckCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -0.115, 0.115),
-    new THREE.Vector3(0, -0.045, 0.225), new THREE.Vector3(0, 0.085, 0.265),
-    new THREE.Vector3(0, 0.155, 0.255)]);
-  const neck = new THREE.Mesh(tubeAlongCurve(neckCurve,
-    (t) => 0.040 - 0.013 * Math.sin(t * Math.PI) + 0.004 * t, 16, 10), bodyMat);
-  neck.castShadow = true;
-  neckG.add(neck);
-  const headG = new THREE.Group();
-  headG.position.set(0, 0.155, 0.255);
-  neckG.add(headG);
-  joints.head = headG;
-  const head = ball(0.054, 0.049, 0.086, bodyMat, 16, 12);
-  headG.add(head);
-  const band = ball(0.056, 0.020, 0.060, beakMat, 14, 8);
-  band.position.set(0, 0.012, 0.018); headG.add(band);
-  const beak = new THREE.Mesh(tubeAlongCurve(new THREE.LineCurve3(
-    new THREE.Vector3(0, -0.004, 0.07), new THREE.Vector3(0, -0.016, 0.375)),
-    (t) => 0.0155 * (1 - t) + 0.0018, 8, 8), beakMat);
-  beak.castShadow = true;
-  headG.add(beak);
-  for (const sx of [-1, 1]) { // crest plumes sweeping back
-    const plume = new THREE.Mesh(tubeAlongCurve(new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(sx * 0.02, 0.03, -0.06), new THREE.Vector3(sx * 0.035, 0.015, -0.14),
-      new THREE.Vector3(sx * 0.03, -0.03, -0.20)), (t) => 0.004 * (1 - t * 0.6), 8, 5), darkMat);
-    headG.add(plume);
-  }
-  // wings: inner + outer segments, five rounded finger feathers at the tip
-  for (const side of [-1, 1]) {
-    const wing = new THREE.Group();
-    wing.position.set(side * 0.12, 0.065, 0.03);
-    group.add(wing);
-    const inner = ball(0.40, 0.027, 0.165, bodyMat, 18, 10);
-    inner.position.x = side * 0.36;
-    wing.add(inner);
-    const outer = new THREE.Group();
-    outer.position.x = side * 0.72;
-    wing.add(outer);
-    const outerSeg = ball(0.375, 0.021, 0.13, bodyMat, 16, 8);
-    outerSeg.position.x = side * 0.33;
-    outer.add(outerSeg);
-    for (let f = 0; f < 5; f++) {
-      const feather = ball(0.155, 0.010, 0.026, f >= 3 ? darkMat : bodyMat, 12, 6);
-      feather.position.set(side * (0.66 + f * 0.012), 0, -0.085 + f * 0.048);
-      feather.rotation.y = side * (-0.16 + f * 0.075);
-      outer.add(feather);
-    }
-    joints[side < 0 ? 'wingL' : 'wingR'] = wing;
-    joints[side < 0 ? 'wingLOut' : 'wingROut'] = outer;
-  }
-  // trailing legs, 0.85 m of them behind the tail in flight
+  const rng = mulberry(90210);
+  const hide = PALETTE.stalkerHide;
+
+  // Spine: one bowed sweep, tapering 0.08 -> 0.035, hips to shoulders 2.22
+  // (upper-local: subtract the 1.32 hip pivot).
+  const spine = sweepPath(
+    [[0, 0, 0], [0, 0.23, 0.03], [0, 0.46, 0.07], [0, 0.66, 0.10], [0, 0.90, 0.12]],
+    [{ t: 0, r: 0.080 }, { t: 0.25, r: 0.070 }, { t: 0.5, r: 0.055 }, { t: 0.75, r: 0.045 }, { t: 1, r: 0.035 }],
+    { rings: 14, radial: 12 },
+  );
+  colourise(spine, hide, 0.04, 221);
+  upper.add(new THREE.Mesh(spine, mats.toon));
+
+  // Head: small, bowed 0.45 rad, only two cold glow eyes.
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 0.90, 0.13);
+  headPivot.rotation.x = 0.45;
+  const skull = new THREE.Mesh(colourise(ellipsoid(0.07, 0.09, 0.10), hide, 0.03, 222), mats.toon);
+  headPivot.add(skull);
   for (const sx of [-1, 1]) {
-    group.add(segMesh(new THREE.Vector3(sx * 0.05, -0.09, -0.28),
-      new THREE.Vector3(sx * 0.065, -0.16, -1.06), 0.0105, darkMat));
-    const foot = ball(0.008, 0.006, 0.045, beakMat, 8, 6);
-    foot.position.set(sx * 0.065, -0.16, -1.10);
-    group.add(foot);
+    const eye = new THREE.Mesh(
+      ellipsoid(0.012, 0.012, 0.008).translate(sx * 0.025, 0.01, 0.088),
+      new THREE.MeshBasicMaterial({ color: 0x7fd8ff }),
+    );
+    headPivot.add(eye);
   }
-  group.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  return { group, joints, mats: { bodyMat, darkMat, beakMat }, flashMats: [bodyMat], kind: 'heron' };
-}
-// Threat posing, dispatched by rig.kind. Shared: the hit flash drives the
-// body materials' emissive (threats.js owns the hitFlash countdown).
-export function poseThreat(rig, dt) {
-  const flash = Math.max(0, rig.hitFlash || 0);
-  for (const m of rig.flashMats ?? []) m.emissiveIntensity = flash * 0.6;
-  const J = rig.joints, ph = rig.phase || 0;
-  if (rig.kind === 'crab') {
-    for (const leg of J.legs) leg.rotation.y = Math.sin(ph * 2 + leg.userData.phase) * 0.16;
-    J.shell.position.y = 0.235 + Math.abs(Math.sin(ph * 2)) * 0.016;
-    const snapping = rig.attackT !== undefined && rig.attackT < 0.45;
-    const open = snapping ? attackEnvelope(rig.attackT, 0.45) * 0.55 : 0.12 + Math.sin(ph * 0.7) * 0.04;
-    J.clawL.rotation.y = open; J.clawR.rotation.y = -open;
-  } else if (rig.kind === 'stalker') {
-    const stride = Math.sin(ph), stride2 = Math.sin(ph + Math.PI);
-    J.legL.rotation.x = stride * 0.42; J.legR.rotation.x = stride2 * 0.42;
-    J.shinL.rotation.x = Math.max(0, -stride) * 0.5 + 0.05;
-    J.shinR.rotation.x = Math.max(0, -stride2) * 0.5 + 0.05;
-    const baseX = J.armL.userData.baseX ?? 0;
-    J.armL.rotation.x = baseX + stride2 * 0.26 + 0.06; J.armR.rotation.x = baseX + stride * 0.26 + 0.06;
-    J.foreL.rotation.x = -0.12 + Math.max(0, stride) * 0.15;
-    J.foreR.rotation.x = -0.12 + Math.max(0, stride2) * 0.15;
-    J.head.rotation.z = Math.sin(ph * 2) * 0.045;
-    if (rig.springs) {
-      J.reeds.rotation.x = (J.reeds.userData.baseX ?? 0) + rig.springs.reedsX.step(dt, -Math.cos(ph) * 0.05 - 0.03);
-      J.reeds.rotation.z = rig.springs.reedsZ.step(dt, Math.sin(ph) * 0.04);
+  upper.add(headPivot);
+
+  // Reed cloak: 16 tapered strips hanging from shoulders and head, staggered.
+  const reedGroup = new THREE.Group();
+  const reeds = [];
+  for (let r = 0; r < 16; r++) {
+    const a = (r / 16) * Math.PI * 2;
+    const len = 0.5 + rng() * 0.6;
+    const rad = 0.006 + rng() * 0.004;
+    const reed = new THREE.ConeGeometry(rad, len, 5);
+    reed.rotateX(Math.PI); // tip down
+    const px = Math.cos(a) * 0.10, pz = Math.sin(a) * 0.08 - 0.02;
+    reed.translate(px, 0.73 - len / 2, pz);
+    reeds.push(colourise(reed, shade(hide, PALETTE.reed, 0.35), 0.03, 223));
+  }
+  reedGroup.add(new THREE.Mesh(mergeGeos(reeds), mats.toon));
+  upper.add(reedGroup);
+
+  // Arms: 1.30 m total (upper 0.70 + forearm 0.60), fingers of three thin cones.
+  function buildStalkerArm(side) {
+    const armGroup = new THREE.Group();
+    armGroup.position.set(side * 0.13, 0.62, 0.10);
+    const sweep = sweepPath(
+      [[0, 0, 0], [side * 0.02, -0.70, 0.01], [side * 0.01, -1.30, 0.02]],
+      [{ t: 0, r: 0.045 }, { t: 0.135, r: 0.052 }, { t: 0.297, r: 0.042 },
+       { t: 0.459, r: 0.036 }, { t: 0.54, r: 0.034 }, { t: 0.678, r: 0.040 },
+       { t: 0.816, r: 0.030 }, { t: 1, r: 0.024 }],
+      { rings: 16, radial: 12 },
+    );
+    colourise(sweep, hide, 0.04, 224);
+    armGroup.add(new THREE.Mesh(sweep, mats.toon));
+    const fingers = [];
+    for (let f = 0; f < 3; f++) {
+      const fx = (f - 1) * 0.018;
+      const fl = f === 1 ? 0.16 : 0.13;
+      const finger = ellipsoid(0.007, fl / 2, 0.007);
+      finger.translate(side * 0.01 + fx, -1.30 - fl / 2 + 0.02, 0.02);
+      fingers.push(colourise(finger, hide, 0.03, 225));
     }
-  } else if (rig.kind === 'heron') {
-    const flap = Math.sin(ph);
-    J.wingL.rotation.z = -(0.10 + flap * 0.52);
-    J.wingR.rotation.z = 0.10 + flap * 0.52;
-    const lag = Math.sin(ph - 0.7);
-    J.wingLOut.rotation.z = -(lag * 0.30);
-    J.wingROut.rotation.z = lag * 0.30;
-    J.neck.rotation.y = Math.sin(ph * 0.5) * 0.07;
-    J.head.rotation.x = Math.sin(ph * 2) * 0.03;
+    armGroup.add(new THREE.Mesh(mergeGeos(fingers), mats.toon));
+    return armGroup;
+  }
+  const armL = buildStalkerArm(-1);
+  const armR = buildStalkerArm(1);
+  upper.add(armL, armR);
+
+  // Legs: long and thin, narrow stance (0.18 m), two-toe feet.
+  function buildStalkerLeg(side) {
+    const legGroup = new THREE.Group();
+    legGroup.position.set(side * 0.09, 1.32, 0);
+    const sweep = sweepPath(
+      [[0, 0, 0], [0, -0.68, 0.01], [0, -1.30, 0.02]],
+      [{ t: 0, r: 0.060 }, { t: 0.10, r: 0.066 }, { t: 0.30, r: 0.052 },
+       { t: 0.512, r: 0.036 }, { t: 0.683, r: 0.048 }, { t: 0.85, r: 0.034 }, { t: 1, r: 0.026 }],
+      { rings: 14, radial: 10 },
+    );
+    colourise(sweep, hide, 0.04, 226);
+    legGroup.add(new THREE.Mesh(sweep, mats.toon));
+    const toes = [];
+    for (const tx of [-0.015, 0.015]) {
+      const toe = ellipsoid(0.008, 0.008, 0.045);
+      toe.translate(tx, -1.312, 0.06);
+      toes.push(colourise(toe, hide, 0.03, 227));
+    }
+    // Ankle cap: closes the sweep's open bottom ring.
+    const cap = ellipsoid(0.026, 0.02, 0.05);
+    cap.translate(0, -1.30, 0.03);
+    toes.push(colourise(cap, hide, 0.03, 228));
+    legGroup.add(new THREE.Mesh(mergeGeos(toes), mats.toon));
+    return legGroup;
+  }
+  const legL = buildStalkerLeg(-1);
+  const legR = buildStalkerLeg(1);
+  body.add(legL, legR);
+
+  const rig = {
+    group, body, upper, headPivot, reedGroup, armL, armR, legL, legR,
+    position: group.position, pos: group.position,
+    species: 'stalker', phase: 0, hitFlash: 0,
+    hp: (spec && spec.hp) || 38,
+    _flashMats: [mats.toon],
+    setEyes() { /* eyes are always lit; no stalks to fold */ },
+  };
+  return rig;
+}
+
+// ---------------------------------------------------------------- heron
+export function createHeron() {
+  const mats = makeMats({});
+  const group = new THREE.Group();
+  const body = new THREE.Group();
+  group.add(body);
+  const pale = PALETTE.heronPale;
+  const edge = PALETTE.rock;
+
+  // Body: horizontal spindle, flight direction +Z.
+  const torso = new THREE.Mesh(colourise(ellipsoid(0.15, 0.17, 0.525), pale, 0.04, 241), mats.toon);
+  body.add(torso);
+
+  // Folded S neck: three segments pressed to the shoulders, never straight.
+  const neckParts = [];
+  const neckPts = [[0, 0.10, 0.30], [0, 0.17, 0.42], [0, 0.11, 0.48], [0, 0.13, 0.52]];
+  for (let i = 0; i < neckPts.length - 1; i++) {
+    neckParts.push(colourise(tubeBetween(neckPts[i], neckPts[i + 1], 0.035 - i * 0.003, 8), pale, 0.03, 242));
+  }
+  body.add(new THREE.Mesh(mergeGeos(neckParts), mats.toon));
+  // Head + dagger beak + eye band + crest plumes.
+  const headParts = [];
+  headParts.push(colourise(ellipsoid(0.06, 0.05, 0.09).translate(0, 0.13, 0.55), pale, 0.03, 243));
+  const beak = new THREE.ConeGeometry(0.02, 0.28, 6);
+  beak.rotateX(Math.PI / 2);
+  beak.translate(0, 0.13, 0.72);
+  headParts.push(colourise(beak, shade(pale, 0x1e2a30, 0.5), 0, 244));
+  const band = new THREE.BoxGeometry(0.10, 0.012, 0.05);
+  band.translate(0, 0.145, 0.55);
+  headParts.push(colourise(band, shade(pale, 0x1e2a30, 0.6), 0, 245));
+  for (const sx of [-1, 1]) {
+    const plume = new THREE.ConeGeometry(0.006, 0.16, 5);
+    plume.rotateX(-Math.PI / 2 - 0.3);
+    plume.translate(sx * 0.03, 0.15, 0.42);
+    headParts.push(colourise(plume, shade(pale, 0x1e2a30, 0.5), 0, 246));
+  }
+  body.add(new THREE.Mesh(mergeGeos(headParts), mats.toon));
+
+  // Wings: inner fan + outer segment + five separated primary feathers each.
+  function buildWing(side) {
+    const wing = new THREE.Group();
+    wing.position.set(side * 0.10, 0.05, 0.05);
+    const parts = [];
+    const inner = ellipsoid(0.55, 0.03, 0.30);
+    inner.translate(side * 0.28, 0, 0);
+    parts.push(colourise(inner, pale, 0.04, 247));
+    const outer = new THREE.BoxGeometry(0.75, 0.02, 0.26);
+    outer.translate(side * 0.95, 0, -0.02);
+    parts.push(colourise(outer, pale, 0.04, 248));
+    wing.add(new THREE.Mesh(mergeGeos(parts), mats.toon));
+    const feathers = [];
+    for (let f = 0; f < 5; f++) {
+      const feather = new THREE.BoxGeometry(0.25, 0.008, 0.035);
+      feather.rotateY(side * (0.10 + f * 0.06));
+      feather.translate(side * (1.40 + f * 0.02), 0, -0.02 - f * 0.045);
+      feathers.push(colourise(feather, edge, 0.03, 249));
+    }
+    wing.add(new THREE.Mesh(mergeGeos(feathers), mats.toon));
+    return wing;
+  }
+  const wingL = buildWing(-1);
+  const wingR = buildWing(1);
+  body.add(wingL, wingR);
+
+  // Tail fan + trailing legs (0.85 m, 0.6 m past the tail).
+  const tail = new THREE.BoxGeometry(0.30, 0.02, 0.18);
+  tail.translate(0, 0, -0.55);
+  body.add(new THREE.Mesh(colourise(tail, pale, 0.03, 250), mats.toon));
+  const legs = [];
+  for (const sx of [-1, 1]) {
+    legs.push(colourise(tubeBetween([sx * 0.04, -0.05, -0.45], [sx * 0.04, -0.02, -1.25], 0.012, 6), pale, 0.03, 251));
+    const toe = ellipsoid(0.010, 0.008, 0.03);
+    toe.translate(sx * 0.04, -0.02, -1.27);
+    legs.push(colourise(toe, shade(pale, 0x1e2a30, 0.4), 0, 252));
+  }
+  body.add(new THREE.Mesh(mergeGeos(legs), mats.toon));
+
+  const rig = {
+    group, body, wingL, wingR,
+    position: group.position, pos: group.position,
+    species: 'heron', phase: 0, hitFlash: 0,
+    state: 'circle', circleT: 0, diveT: 0, attackT: 0,
+    hp: 44,
+    _flashMats: [mats.toon],
+    setEyes() { /* far/mid档 only; no eye stalks */ },
+  };
+  return rig;
+}
+
+// ---------------------------------------------------------------- poses
+export function poseKeeper(player, st, dt) {
+  dt = dt || 0;
+  if (!player || !st) return;
+  const speed = st.speed || 0;
+  const sf = Math.min(1, speed / 6.5);
+  const phase = st.phase || 0;
+  const body = player.body;
+  const headPivot = player.headPivot;
+
+  // Walk gait + bob + slight forward lean.
+  player.legL.rotation.x = Math.sin(phase) * 0.45 * sf;
+  player.legR.rotation.x = -Math.sin(phase) * 0.45 * sf;
+  player.armL.rotation.x = -Math.sin(phase) * 0.4 * sf;
+  player.armR.rotation.x = Math.sin(phase) * 0.25 * sf - 0.25;
+  body.position.y = Math.abs(Math.cos(phase)) * 0.03 * sf;
+  body.rotation.x = 0.06 * sf;
+  body.rotation.y = 0;
+
+  // Axe swing: raise the axe arm forward-up, body counter-rotate.
+  if (st.swingT !== undefined && st.swingT >= 0) {
+    const env = attackEnvelope(Math.min(1, st.swingT / 0.35), 0.35);
+    player.armL.rotation.x = -2.0 * env;
+    body.rotation.y = 0.25 * env;
+  }
+  // Build: both hands forward to the fence.
+  if (st.buildT !== undefined && st.buildT >= 0) {
+    const benv = Math.sin(Math.PI * Math.min(1, st.buildT / 0.9));
+    player.armL.rotation.x = -1.1 * benv;
+    player.armR.rotation.x = -1.1 * benv;
+    body.rotation.x += 0.08 * benv;
+  }
+  // Hit: flinch, counter-rotated head.
+  let headPitch = headStabilise(body.rotation.x);
+  if (st.hitT !== undefined && st.hitT >= 0) {
+    const henv = hitEnvelope(Math.min(1, st.hitT / 0.3), 0.3);
+    body.rotation.x -= 0.18 * henv;
+    headPitch -= 0.2 * henv;
+  }
+  headPivot.rotation.x = headPitch;
+
+  // Skirt spring: lags the walk phase by ~0.6 rad, damped.
+  const target = Math.sin(phase - 0.6) * 0.10 * sf;
+  player._skirtV += ((target - player._skirtX) * 60 - player._skirtV * 9) * dt;
+  player._skirtX += player._skirtV * dt;
+  player.skirt.rotation.x = player._skirtX;
+  player.skirt.rotation.z = Math.sin(phase) * 0.03 * sf;
+
+  // Lantern pendulum, driven by main.js lanternSwing.
+  const ls = player.lanternSwing || 0;
+  player.lanternPivot.rotation.x = Math.sin(ls) * 0.18;
+  player.lanternPivot.rotation.z = Math.sin(ls * 0.7) * 0.06;
+
+  // Hit flash: warm white emissive, driven by main.js hitFlash.
+  const flash = Math.max(0, player.hitFlash || 0);
+  for (const m of player._flashMats || []) {
+    m.emissive.setHex(0xffffff);
+    m.emissiveIntensity = flash;
+  }
+}
+
+export function poseThreat(rig, dt) {
+  dt = dt || 0;
+  if (!rig) return;
+  const phase = rig.phase || 0;
+  const flash = Math.max(0, rig.hitFlash || 0);
+  for (const m of rig._flashMats || []) {
+    m.emissive.setHex(0xffffff);
+    m.emissiveIntensity = flash;
+  }
+
+  if (rig.species === 'crab') {
+    rig.legL.rotation.z = Math.sin(phase) * 0.12;
+    rig.legR.rotation.z = -Math.sin(phase) * 0.12;
+    rig.body.position.y = Math.abs(Math.sin(phase)) * 0.02;
+    const at = Math.min(1, (rig.attackT || 0) / 0.3);
+    const env = attackEnvelope(at, 0.3);
+    rig.clawL.rotation.x = -0.35 * env;
+    rig.clawR.rotation.x = -0.35 * env;
+  } else if (rig.species === 'stalker') {
+    rig.legL.rotation.x = Math.sin(phase) * 0.55;
+    rig.legR.rotation.x = -Math.sin(phase) * 0.55;
+    rig.armL.rotation.x = Math.sin(phase) * 0.5;
+    rig.armR.rotation.x = -Math.sin(phase) * 0.5;
+    rig.reedGroup.rotation.x = Math.sin(phase - 0.6) * 0.08;
+    const at = Math.min(1, (rig.attackT || 0) / 0.3);
+    const env = attackEnvelope(at, 0.3);
+    rig.armR.rotation.x = -1.6 * env;
+  } else if (rig.species === 'heron') {
+    const circle = rig.state === 'circle';
+    const dive = rig.state === 'dive';
+    const amp = circle ? 0.3 : 1;
+    rig.wingL.rotation.z = Math.sin(phase) * 0.5 * amp;
+    rig.wingR.rotation.z = -Math.sin(phase) * 0.5 * amp;
+    if (dive) {
+      rig.wingL.rotation.y = -0.5;
+      rig.wingR.rotation.y = 0.5;
+      rig.body.rotation.x = 0.5;
+    } else {
+      rig.wingL.rotation.y = 0;
+      rig.wingR.rotation.y = 0;
+      rig.body.rotation.x = 0;
+    }
   }
 }

@@ -47,9 +47,10 @@ export function stageShot(world, name) {
     world.addNode('glowcap', -16, -22);
     world.addNode('glowcap', -2, -26);
     world.addNode('glowcap', 10, -20);
-    // 火星 + 烟（GDD 封面元素 ③）：shot 模式不跑 stepGame，主动发一波（坐标跟重摆后的营火）
-    world.fx.embers(-5, 1.1, -8, 6);
-    world.fx.smoke(-5, 1.6, -8, 2);
+    // 火星 + 烟（GDD 封面元素 ③）：shot 模式不跑 stepGame，主动发一波（坐标跟重摆后的营火；
+    // Y 用地形高 + 偏移，旧绝对值 1.1/1.6 埋在地下不可见）
+    world.fx.embers(-5, heightAt(-5, -8) + 1.1, -8, 6);
+    world.fx.smoke(-5, heightAt(-5, -8) + 1.6, -8, 2);
     threats.stage('cover');
     gulls.stage('cover');
     sim.objective = '第 2 天 · 黄金时刻：守住余烬湾';
@@ -64,19 +65,32 @@ export function stageShot(world, name) {
     sim.fire = { built: true, lit: false, fuel: 0, relight: 0 };
     sim.built = { fire: 1, shelter: 1 };
     builds.ensure(['fire', 'shelter']);
+    // 散布松节点 (-22,-10) 恰在旧机位视线正中：3 锥叠成的扁平绿三角占右半帧、主角缩在其后
+    // （探针实测：森林 110 棵与视线走廊零相交，遮挡来自松节点本身）。本分镜将其隐藏——
+    // 仅本帧摆位，实机节点不受影响。
+    for (const n of nodes) if (n.kind === 'pine' && Math.hypot(n.pos.x + 22, n.pos.z + 10) < 1.5) n.group.visible = false;
     // 守灯人在松的南侧（机位一侧）挥斧：旧位 (-26,-10) 在松的远侧，从机位看角距小于树冠张角、
     // 主角全藏在树冠后（r1/r2 实测）；移至 (-24,-9.3)、yaw -2.9 正对松干，挥斧动作入画
     place(-24, -9.3, -2.9);
-    world.addNode('pine', -24.5, -11.5);
-    player.pose = 'swing'; player.swingT = 0.19; // 挥斧峰值帧（包络出手段）
+    world.addNode('pine', -24.8, -12.3);
+    player.pose = 'swing'; player.swingT = 0.08; // 挥斧蓄力帧（包络上升段）：
+    // 0.19 命中帧的挥臂向前伸、从机位（主角正后方）看被躯干挡死，20 次收敛也读不出；
+    // 蓄力段手臂上抬后摆，从后方可见，读作「正要劈下」。实机挥斧时序不动，只改定格姿势。
     threats.stage('gather');
-    world.fx.chips(-24.7, 1.6, -11.3);
-    world.fx.floater(-24.7, 2.8, -11.3, '+3 WOOD');
+    // 木屑与飘字 Y 值须用地形高 + 偏移：旧值 1.6/2.8 是绝对高度，该处地面约 2.25m，
+    // 粒子全埋在地形下不可见；飘字另由 flushFloaters 的相机矩阵修好。
+    // 木屑改在树干南侧（机位一侧）1.2m 处爆开：旧点 (-25,-12.1) 贴在树干上，
+    // 0.3s 散开后仍与深色树干/树冠同色、肉眼不可辨；南移后落在浅色草甸上可读。
+    world.fx.chips(-24.6, heightAt(-24.6, -11.2) + 1.7, -11.2);
+    world.fx.floater(-25, heightAt(-25, -12.1) + 2.8, -12.1, '+3 WOOD');
     sim.objective = '采集：木材 3/6 · 石材 2/4';
     // 机位拉近（主角 ~22% 帧高）+ 视线目标抬到主角胸高（旧 ty=1.3 在地面以下，机位过度俯拍）
     // 机位回 v1 原位 (-31.5,5,-6.5)：r2 的横移机位让暮蟹贴脸过大、主角仍被挡；原位构图（海在左、林在后）更稳，
     // 主角改到松的南侧后不再被挡
-    return { cam: { eye: [-31.5, 5.0, -6.5], tx: -25, tz: -10, ty: 4.2 }, phase: 'day' };
+    // 收尾修：机位再拉近 1.5m（主角 ~27% 帧高），散布松已隐藏、视线净空
+    // 三修：r2 西侧机位把一棵近景松推到左缘占 40% 帧面、目标松居中巨大、主角反而更小，
+    // 眼看更差；退回 r1 机位 (-30,4.8,-7)，目标松 (-24.8,-12.3)，主角在松南侧不再被挡。
+    return { cam: { eye: [-30.0, 4.8, -7.0], tx: -24.8, tz: -12.3, ty: 4.2 }, phase: 'day' };
   }
   if (name === 'dusk') {
     reset();
@@ -85,6 +99,14 @@ export function stageShot(world, name) {
     sim.fire = { built: true, lit: true, fuel: 48, relight: 0 };
     sim.built = { fire: 1, shelter: 1, rack: 1, fence: 1, lantern: 1 };
     builds.ensure(['fire', 'shelter', 'rack', 'fence', 'lantern']);
+    // 粉红巨岩是散布石节点 (-4.9,5.0)，离机位 6.2m、黄昏红光下呈品红主导右前景；本分镜隐藏（仅本帧摆位）。
+    for (const n of nodes) if (n.kind === 'stone' && Math.hypot(n.pos.x + 4.9, n.pos.z - 5.0) < 1.5) n.group.visible = false;
+    // 营火移进画内：默认位 (-2,2) 藏在虚影栏后、火焰被栏杆与坡面挡死；移到 (-6,-2)，
+    // 火焰与暖池落在前景中央，火星/烟同步跟火走（Y 用地形高 + 偏移，旧绝对值 1.1/1.6 埋在地下）。
+    builds.byKind.fire.group.position.set(-6, heightAt(-6, -2), -2);
+    // 火光暖池延伸进前景：火光 PointLight 默认射程 7m，火在 (-2,2) 离机位 9.5m、暖池够不到前景；
+    // 本分镜把射程提到 16m（仅本帧摆位，实机光照不动）。
+    if (builds.byKind.fire && builds.byKind.fire.light) builds.byKind.fire.light.distance = 16;
     place(-4.5, 4.5, -1.2);
     player.pose = 'build'; player.buildT = 0.4;
     // GDD dusk 元素 ②：半起的围栏段（已建 1 段 + 主角 build 姿势）+ 下一段半透明建造虚影。
@@ -97,8 +119,8 @@ export function stageShot(world, name) {
     // 庇护所门朝机位（默认 rotY 0.4 门朝东南偏东，黄昏机位在西南看不见门光；转 -0.5 使开口正对机位）
     builds.byKind.shelter.group.rotation.y = -0.5;
     threats.stage('dusk');
-    world.fx.embers(-2, 1.1, 2, 6);
-    world.fx.smoke(-2, 1.6, 2, 2);
+    world.fx.embers(-6, heightAt(-6, -2) + 1.1, -2, 6);
+    world.fx.smoke(-6, heightAt(-6, -2) + 1.6, -2, 2);
     sim.objective = '夜幕将至——立完围栏';
     // 机位：南侧低机位北向，主角左中、营火居中、庇护所在后、苇影兽在右。
     // 修：旧机位 (-12,6,-6)→(-3,1.4,3) 的视线穿过庇护所屋顶（ty=1.4 在地面以下），且营火出画。
@@ -113,7 +135,28 @@ export function stageShot(world, name) {
     // 营地簇进前景、左下粉色岩堆（(-18,14)）移出画外；目标西移至 (-3,-1) 让兽与火同框。
     // 七修：r2 机位过近，守灯人裁成巨型背影、庇护所出画——退回 (-11,5.5,6)，目标 (-2.5,-1) ty 4.3，
     // 守灯人完整入画、庇护所回画内左缘；前景空地由修好的营地草圈（高度过滤 bug 已修）填。
-    return { cam: { eye: [-11, 5.5, 6], tx: -2.5, tz: -1, ty: 4.3 }, phase: 'dusk' };
+    // 八修：前景仍占 ~55% 帧面、暗红棕地面并成 12.7% 大色块（增益提亮只救亮度、不破色块）；
+    // 视线目标 ty 4.3→6.0（上仰约 7°），天空占比 ↑、地面占比压向 ~40%，色块随地面占比同比例降。
+    return { cam: { eye: [-11, 5.5, 6], tx: -2.5, tz: -1, ty: 6.0 }, phase: 'dusk' };
+  }
+  if (name === 'shelter') {
+    // 单验：庇护所油布近景（不进参赛四图，只作竖纹判定证据）。上午平光验布面。
+    reset();
+    sim.day = 2; sim.t = 40;
+    sim.hp = 92; sim.hunger = 71;
+    sim.fire = { built: true, lit: true, fuel: 63, relight: 0 };
+    sim.built = { fire: 1, shelter: 1, rack: 1 };
+    builds.ensure(['fire', 'shelter', 'rack']);
+    // 庇护所默认位是 (-3,-10)（builds.js placeDefault），不是 shots.js 旧注的 (-7,-2)——
+    // 旧注错位导致此前单验机位对着 5m 外的空地、庇护所只占 ~15% 帧宽；本次按真位重拍。
+    // 庇护所开口朝火（默认 rotY -0.95），机位放火侧西南 3.5m 外正对开口与布面。
+    builds.byKind.shelter.group.rotation.y = -0.95;
+    // 主角移出画外（本图只验布面）
+    place(-30, 20, 0);
+    sim.objective = '单验：庇护所油布近景';
+    // 庇护所约 3m 宽，机位 3.5m 外正对开口与布面，布面占帧宽 ~45%；
+    // 机位 Y 必须用地形高 + 偏移（旧绝对值 2.8 低于该处地面约 4.0m，机位埋进地里只看到海）
+    return { cam: { eye: [-5.5, heightAt(-5.5, -7.5) + 1.0, -7.5], tx: -3, tz: -10, ty: heightAt(-3, -10) + 1.0 }, phase: 'day' };
   }
   // night
   reset();
@@ -142,8 +185,8 @@ export function stageShot(world, name) {
   // 仰角 +1.4° 进帧）。实机里光柱同样过高，是 buildBeacon 的 bug，另记，不在本轮改 live 行为
   if (beamMesh) beamMesh.position.y = 0;
   threats.stage('night');
-  world.fx.embers(-2, 1.1, 2, 6);
-  world.fx.smoke(-2, 1.6, 2, 2);
+  world.fx.embers(-2, heightAt(-2, 2) + 1.1, 2, 6);
+  world.fx.smoke(-2, heightAt(-2, 2) + 1.6, 2, 2);
   sim.objective = '第 3 夜：守住信标';
     // 北向近景机位：主角+苇影兽在火缘内近身，信标光柱与月面在北侧天空。修：旧 ty=1.3 在地面以下。
     // 再修：机位 y 6→8.5——营火在高地（地形 5.08）火焰顶 6.28，旧机位视线只越过围栏顶 0.31m，

@@ -33,14 +33,36 @@ export function createTerrain(textures) {
     const sl = Math.max(
       Math.abs(heightAt(x + 0.75, z) - heightAt(x - 0.75, z)) / 1.5,
       Math.abs(heightAt(x, z + 0.75) - heightAt(x, z - 0.75)) / 1.5);
-    const rockMix = THREE.MathUtils.smoothstep(sl, 0.45, 0.9) * 0.7;
+    const rockMix = THREE.MathUtils.smoothstep(sl, 0.5, 0.85) * 0.7; // 带宽收窄（0.45–0.9 → 0.5–0.85，pass 3）
     // biome cascade by height + radius, with noise dither so bands never read as flat fills
     const n = Math.sin(x * 0.55 + z * 0.71) * 0.5 + Math.sin(x * 1.3 - z * 1.1) * 0.5;
-    if (h < 0.35) tmp.copy(sand).lerp(wet, 0.4); // 湿带（提亮：0.55→0.4，封面前景不压暗）
-    else if (h < 1.1) tmp.copy(sand).lerp(grass, 0.15 + 0.15 * n); // 前景滩面换更浅沙色带（0.25→0.15）
-    else if (h < 3.4) tmp.copy(grass).lerp(grass2, 0.5 + 0.3 * n);
-    else tmp.copy(rock).lerp(rockDark, 0.4 + 0.3 * n);
-    if (r > 56) tmp.lerp(sand, 0.4);
+    // Detail pass 2 — break the soft wash: the cascade's band edges were
+    // smooth functions of h/r, so at distance the vertex colour read as
+    // one soft halo under the texture's broken patches (two scales, two
+    // languages). Band thresholds now take a zero-mean position-noise
+    // offset (~20 m + ~6 m octaves), so no boundary survives as a smooth
+    // curve; and a ~3 m mottle — the texture layer's own transition
+    // scale — rides the mix factors, nesting the two scales into one.
+    const bn = Math.sin(x * 0.33 + z * 0.47) * 0.62 + Math.sin(x * 1.13 - z * 0.89) * 0.38;
+    const nm = Math.sin(x * 1.9 + z * 0.6) * Math.sin(z * 2.3 - x * 1.2);
+    // Detail pass 3 — finish the soft wash: pass 2 broke the band edges
+    // but the mix factors still swung gently around their means, so at
+    // ~20 m the vertex colour read as one soft halo under the texture's
+    // broken patches. hb takes a larger threshold offset plus a ~3 m
+    // term (boundaries fragment at two scales), the grass mix swings
+    // wider through a narrowed smoothstep, and the rock mix swings
+    // wider around the same mean — large areas resolve into mid/small
+    // patch groups, the texture layer's own language. Mix means are
+    // unchanged, so no band gets net lighter or darker.
+    const hb = h + bn * 0.34 + nm * 0.05;
+    if (hb < 0.35) tmp.copy(sand).lerp(wet, 0.4); // 湿带（提亮：0.55→0.4，封面前景不压暗）
+    else if (hb < 1.1) tmp.copy(sand).lerp(grass, Math.max(0, 0.16 + 0.22 * n + 0.12 * nm)); // 前景滩面换更浅沙色带（0.25→0.15）
+    else if (hb < 3.4) tmp.copy(grass).lerp(grass2, THREE.MathUtils.smoothstep(0.5 + 0.36 * n + 0.24 * nm, 0.24, 0.76));
+    else tmp.copy(rock).lerp(rockDark, Math.min(0.58, Math.max(0, 0.16 + 0.34 * n + 0.20 * nm))); // 高地岩色带提亮（0.4+0.3n→0.15+0.15n）：
+    // 营地前景在 h≥3.4 的岩色带上，黄昏掠射红光下岩色乘成近黑红棕（帧面最大色块 21.6%、
+    // 前景亮度仅 38）；地面纹理本身已是浅色，塌陷在顶点色乘数上，只能在此提亮。
+    // 实机全时段高地同步提亮，属有意的地貌提亮，非分镜特例。
+    if (r + bn * 1.6 > 56) tmp.lerp(sand, 0.4);
     if (rockMix > 0) tmp.lerp(rock, rockMix);
     const j = 0.96 + jrng() * 0.08; // ±4% 明度抖动
     colors[i * 3] = tmp.r * j; colors[i * 3 + 1] = tmp.g * j; colors[i * 3 + 2] = tmp.b * j;

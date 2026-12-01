@@ -169,6 +169,9 @@ const gulls = createGulls(scene);
 const floaterLayer = document.getElementById('floaters');
 const pendingFloaters = [];
 function flushFloaters() {
+  // 投影用 camera.matrixWorldInverse：实机每帧渲染后它已更新，定格模式首帧渲染前
+  // 它还是单位阵（相机在原点朝 -Z），飘字会被投影到画外；先手动更新一次。
+  camera.updateMatrixWorld();
   for (const f of pendingFloaters) {
     const v = new THREE.Vector3(f.x, f.y, f.z).project(camera);
     if (v.z > 1) continue;
@@ -178,12 +181,16 @@ function flushFloaters() {
     el.style.left = ((v.x * 0.5 + 0.5) * window.innerWidth) + 'px';
     el.style.top = ((-v.y * 0.5 + 0.5) * window.innerHeight) + 'px';
     floaterLayer.appendChild(el);
-    requestAnimationFrame(() => {
-      el.style.transition = 'transform 1.2s ease-out, opacity 1.2s';
-      el.style.transform = 'translate(-50%,-50%) translateY(-42px)';
-      el.style.opacity = '0';
-    });
-    setTimeout(() => el.remove(), 1400);
+    // 定格模式：飘字不淡出、不移除——首帧渲染（着色器编译）耗时 >1.1s，
+    // 1400ms 的移除定时器会在截图前烧完，飘字永远拍不到；实机照常淡出。
+    if (!SHOT) {
+      requestAnimationFrame(() => {
+        el.style.transition = 'transform 1.2s ease-out, opacity 1.2s';
+        el.style.transform = 'translate(-50%,-50%) translateY(-42px)';
+        el.style.opacity = '0';
+      });
+      setTimeout(() => el.remove(), 1400);
+    }
   }
   pendingFloaters.length = 0;
 }
@@ -204,7 +211,9 @@ const threatsApi = {
     world.heron = null;
     if (tier === 'cover') return;
     if (tier === 'gather') {
-      for (const [x, z, ph] of [[-30, -14, 1.2], [-19, -18, 2.6]]) {
+      // 收尾修：旧位 (-30,-14) 在机位视场外 ~50°、(-19,-18) 藏在松后；两蟹改入画内
+      // （左前景一只、主角身后一只），朝向仍由公式对准主角
+      for (const [x, z, ph] of [[-27, -12.5, 1.2], [-21.5, -13.5, 2.6]]) {
         const rig = createCrab();
         rig.group.position.set(x, heightAt(x, z), z);
         rig.group.rotation.y = Math.atan2(-24 - x, -9.3 - z);
@@ -234,8 +243,11 @@ const threatsApi = {
         scene.add(c.group); stagedRigs.push(c); poseThreat(c, 0);
       }
       const h = createHeron();
-      h.group.position.set(-2, 11, -26);
-      h.group.rotation.y = 0.8; h.phase = 2.0; h.state = 'circle';
+      // 收尾修：旧位 (-2,11,-26) 距机位 36m、翼展轴与视线夹角 ~87°（几乎正对机位、翼面缩成细条），
+      // 且半个身子藏在 HUD 顶栏后；改到 (-4,8.5,-20)、翼展转 -0.4（翼轴贴合机位右向量、翼面正对镜头），
+      // 落在顶栏下方空旷天区
+      h.group.position.set(-4, 8.5, -20);
+      h.group.rotation.y = -0.4; h.phase = 2.0; h.state = 'circle';
       scene.add(h.group); stagedRigs.push(h); world.heron = h; poseThreat(h, 0);
     }
   },
@@ -280,15 +292,22 @@ function applyGrade(grade) {
   // into moon-shadow and the old build's night landed 55–75 on the same
   // grade numbers.
   const night = grade.name === 'night';
+  const dusk = grade.name === 'dusk';
   sun.position.copy(sunDirection(grade)).multiplyScalar(90);
   sun.color.setHex(grade.sun);
-  sun.intensity = grade.sunI * (night ? 1.6 : 1);
+  sun.intensity = grade.sunI * (night ? 2.0 : 1);
   hemi.color.setHex(grade.hemi);
   hemi.groundColor.setHex(grade.fog);
-  hemi.intensity = 1.5;
+  // 夜/黄昏提亮（收尾实测夜 48.9、黄昏前景塌成一色）：半球光是地面主光，
+  // 夜 1.5→1.9、黄昏 1.5→2.0，环境光夜 ×1.6、黄昏 ×1.2；grade 表本身不动。
+  hemi.intensity = night ? 1.9 : dusk ? 2.2 : 1.5;
   amb.color.setHex(grade.amb);
-  amb.intensity = grade.ambI * (night ? 1.3 : 1);
-  post.setGrade(grade.tint, grade.tintAmt, grade.vignette, grade.gain, grade.sat);
+  amb.intensity = grade.ambI * (night ? 1.6 : dusk ? 1.2 : 1);
+  // 黄昏再提（r3c 实测 89.8/0.520/9.1%：亮度近顶、饱和掉出 0.55、色块已过）：
+  // 增益 ×1.15 撤掉（ACES 高光去饱和是饱和杀手，降增益把高光拉回、饱和回升）；
+  // 暗角仍压 0.26→0.14（前景亮边）；饱和 ×1.15（grade sat 1.00→1.15，comp 层乘法提色度）。
+  // 只动黄昏分镜的后期应用层，grade 表与实机光照不动；夜帧不受影响。
+  post.setGrade(grade.tint, grade.tintAmt, dusk ? 0.14 : grade.vignette, grade.gain, dusk ? grade.sat * 1.15 : grade.sat);
 }
 // Fire flame flicker, ember/smoke trickle, beacon sweep, lamp-room glow.
 function updateFireVisuals(dt, t) {
@@ -534,12 +553,19 @@ if (SHOT) {
   camera.lookAt(shot.cam.tx, shot.cam.ty, shot.cam.tz);
   const grade = gradeAt(sim.t);
   applyGrade(grade);
+  // 夜帧月面摆位（仅本帧）：实测 sky 月亮方向 (-0.45,0.62,-0.55) 在夜机位视场外约 80°、
+  // 帧顶亮斑实为 HUD 的 #sunMoon 图标；把月面挪进帧内右上空旷天区（方位 135°、仰角 3°），
+  // 与苍鹭错开；实机夜空月亮位置不动。
+  if (SHOT === 'night') sky.uniforms.moonDir.value.set(0.71, 0.05, -0.71).normalize();
   water.uniforms.time.value = 0.5;
-  for (let i = 0; i < 8; i++) {
+  // 粒子推进 0.3s 再定格：木屑初速 ±1.5m/s，0.05s 只飞 0.1m、仍贴在树干上
+  // 与深色树干同色不可见；0.3s 散开 ±0.45m、升起 0.3–0.9m，落在浅色草甸上可读。
+  // 火星（寿 1.4s）与烟（寿 2.6s）0.3s 仍在飞行中段，无影响。
+  for (let i = 0; i < 20; i++) {
     poseKeeper(player, { speed: 0, phase: playerPhase, swingT: player.swingT, buildT: player.buildT, hitT: -1, clock: 0.4 }, 0.05);
   }
   updateFireVisuals(0.016, 0.4);
-  ps.update(0.05);
+  ps.update(0.3);
   hud.update(sim, { phase: phaseName(sim.t) });
   statusEl.textContent = sim.objective;
   flushFloaters();
